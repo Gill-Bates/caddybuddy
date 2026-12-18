@@ -3,7 +3,7 @@ hide:
   - navigation
 ---
 
-# CaddyBuddy
+# CaddyBuddy { .hero-title }
 
 <div class="hero" markdown>
 
