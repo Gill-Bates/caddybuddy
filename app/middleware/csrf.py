@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""CSRF protection middleware for UI routes."""
+"""CSRF protection for UI and cookie-authenticated API routes, plus security headers."""
 
 from __future__ import annotations
 
@@ -40,11 +40,8 @@ CSRF_PREFIXES = (
     "/onboarding",
     "/api/",
 )
-# Cookie-authenticated API requests are CSRF-validated. The passkey sign-in
-# ceremony (/api/passkeys/login/*) is deliberately *not* exempt: the login page
-# always renders a CSRF token, so the browser can send it, and the exemption
-# would otherwise also skip the Origin check.
-_CSRF_EXEMPT_API_PATHS: frozenset[str] = frozenset()
+# Not exempt: cookie-less /api/* requests already skip origin and CSRF; the login page
+# renders a CSRF token for the cookie-bearing case.
 _BASE_CONTENT_SECURITY_POLICY = (
     b"default-src 'self'; style-src 'self'; "
     b"script-src 'self'; worker-src blob:; font-src 'self' data:; img-src 'self' data: https:; "
@@ -59,6 +56,23 @@ _SECURITY_HEADERS = (
     (b"cross-origin-opener-policy", b"same-origin"),
 )
 _HSTS_HEADER = (b"strict-transport-security", b"max-age=63072000; includeSubDomains")
+# Same cap as validated_csrf_form; the body is buffered here before any route runs.
+_MAX_FORM_BODY_BYTES = 2 * 1024 * 1024
+
+
+async def _read_bounded_body(request: Request) -> bytes | None:
+    """Return the request body, or None once it exceeds the form size limit."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None and content_length.isdigit() and int(content_length) > _MAX_FORM_BODY_BYTES:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > _MAX_FORM_BODY_BYTES:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @cache
@@ -172,15 +186,10 @@ class CSRFMiddleware:
         return False
 
     def _is_cookie_authenticated_api_request(self, request: Request) -> bool:
-        """Return True when API request carries session-auth cookie(s)."""
+        """Return True for non-API paths and for API requests that carry a session-auth cookie."""
         if not request.url.path.startswith("/api/"):
             return True
-        if request.url.path in _CSRF_EXEMPT_API_PATHS:
-            return False
-        for cookie_name in _auth_cookie_names():
-            if request.cookies.get(cookie_name):
-                return True
-        return False
+        return self._has_auth_cookie(request)
 
     def _has_auth_cookie(self, request: Request) -> bool:
         for cookie_name in _auth_cookie_names():
@@ -263,7 +272,11 @@ class CSRFMiddleware:
                     content_type = request.headers.get("Content-Type", "")
                     if "application/x-www-form-urlencoded" in content_type:
                         try:
-                            raw_body = await request.body()
+                            raw_body = await _read_bounded_body(request)
+                            if raw_body is None:
+                                too_large = JSONResponse(content={"detail": "Form body too large."}, status_code=413)
+                                await too_large(scope, receive, send)
+                                return
                             body_receive = self._body_replay_receive(raw_body, receive)
                             parsed = parse_qs(
                                 raw_body.decode("utf-8", errors="ignore"),

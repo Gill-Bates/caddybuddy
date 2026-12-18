@@ -29,16 +29,16 @@ def normalize_domain_name(
         raise ValueError(required_message)
     if len(normalized) > 253:
         raise ValueError(length_message)
+    if ip_message is not None:
+        try:
+            ip_address(normalized)
+        except ValueError:
+            pass
+        else:
+            raise ValueError(ip_message)
     if _DOMAIN_RE.fullmatch(normalized) is None:
         raise ValueError(invalid_message)
-    if ip_message is None:
-        return normalized
-
-    try:
-        ip_address(normalized)
-    except ValueError:
-        return normalized
-    raise ValueError(ip_message)
+    return normalized
 
 
 def split_domain_names(

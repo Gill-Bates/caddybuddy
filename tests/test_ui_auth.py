@@ -147,6 +147,55 @@ class UIAuthTests(unittest.TestCase):
         self.assertIn('name="website"', response.text)
         self.assertTrue(self._extract_captcha_token(response.text))
 
+    def test_rate_limited_login_page_still_carries_the_captcha_challenge(self) -> None:
+        import asyncio
+
+        from app import main as main_module
+        from app.config.limiter import RateLimitExceededError
+
+        request = SimpleNamespace(
+            url=SimpleNamespace(path="/login"),
+            headers={"accept": "text/html"},
+            scope={"session": {}},
+        )
+        with (
+            patch.object(main_module, "log_authentication_failure"),
+            patch.object(main_module, "_request_expects_json", return_value=False),
+            patch.object(main_module, "push_flash"),
+            patch.object(main_module, "render_template", return_value="rendered") as render,
+        ):
+            asyncio.run(main_module._handle_rate_limit_exceeded(request, RateLimitExceededError(60, "5/minute")))
+        context = render.call_args.kwargs["context"]
+        self.assertEqual(render.call_args.kwargs["status_code"], 429)
+        self.assertTrue(context["captcha_token"])
+        self.assertTrue(context["honeypot_field"])
+
+    def test_rate_limited_login_page_keeps_the_passkey_button_state(self) -> None:
+        import asyncio
+
+        from app import main as main_module
+        from app.config.limiter import RateLimitExceededError
+
+        def render_429(path: str, available: bool) -> dict:
+            request = SimpleNamespace(
+                url=SimpleNamespace(path=path),
+                headers={"accept": "text/html"},
+                scope={"session": {}},
+            )
+            with (
+                patch.object(main_module, "log_authentication_failure"),
+                patch.object(main_module, "_request_expects_json", return_value=False),
+                patch.object(main_module, "push_flash"),
+                patch.object(main_module, "_passkey_login_available", new=AsyncMock(return_value=available)),
+                patch.object(main_module, "render_template", return_value="rendered") as render,
+            ):
+                asyncio.run(main_module._handle_rate_limit_exceeded(request, RateLimitExceededError(60, "5/minute")))
+            return render.call_args.kwargs["context"]
+
+        self.assertTrue(render_429("/login", True)["passkey_login_available"])
+        self.assertFalse(render_429("/login", False)["passkey_login_available"])
+        self.assertFalse(render_429("/setup", True)["passkey_login_available"])
+
     def test_filled_honeypot_is_rejected_before_password_validation(self) -> None:
         app = self._build_app()
         self.captcha_verifier.return_value = CaptchaOutcome.HONEYPOT_FILLED
@@ -220,6 +269,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="hashed-password",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            is_active=True,
         )
 
         with (
@@ -256,6 +306,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="hashed-password",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            is_active=True,
         )
 
         with (
@@ -299,6 +350,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="original-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            is_active=True,
         )
         changed_user = SimpleNamespace(
             id=1,
@@ -306,6 +358,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="changed-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            is_active=True,
         )
 
         with (
@@ -344,6 +397,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="password-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            is_active=True,
         )
 
         with (
@@ -534,6 +588,121 @@ class UIAuthTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertIn("data-setup-form", response.text)
 
+    def test_setup_rejects_the_insecure_default_password(self) -> None:
+        app = self._build_app()
+
+        with (
+            patch("app.routers.ui.auth.user_repository.exists_any", new=AsyncMock(return_value=False)),
+            patch("app.services.auth.user_repository.exists_any", new=AsyncMock(return_value=False)),
+            TestClient(app) as client,
+        ):
+            login_page = client.get("/login")
+            response = client.post(
+                "/setup",
+                data={
+                    "password": "change-me",
+                    "confirm_password": "change-me",
+                    "csrf_token": extract_csrf_token(login_page.text),
+                },
+            )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("Password is too common", response.text)
+
+    def test_setup_stores_password_with_surrounding_spaces_untrimmed(self) -> None:
+        import asyncio
+
+        from app.services.auth import auth_service
+
+        app = self._build_app()
+        created_user = SimpleNamespace(id=1, username="admin", password_hash="hashed-pw")
+        padded = "  StrongAdmin1!  "
+        ensure = AsyncMock(return_value=created_user)
+
+        with (
+            patch("app.routers.ui.auth.user_repository.exists_any", new=AsyncMock(return_value=False)),
+            patch("app.routers.ui.auth.auth_service.ensure_default_admin", new=ensure),
+            patch("app.routers.ui.auth.initialize_user_session"),
+            TestClient(app) as client,
+        ):
+            login_page = client.get("/login")
+            response = client.post(
+                "/setup",
+                data={
+                    "password": padded,
+                    "confirm_password": padded,
+                    "csrf_token": extract_csrf_token(login_page.text),
+                },
+                follow_redirects=False,
+            )
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(ensure.await_args.kwargs["password"], padded)
+
+        stored_hash = asyncio.run(auth_service.hash_password(padded))
+        self.assertTrue(asyncio.run(auth_service.verify_password(padded, stored_hash)))
+        self.assertFalse(asyncio.run(auth_service.verify_password(padded.strip(), stored_hash)))
+
+
+    def test_otp_challenge_is_rejected_for_a_deactivated_user(self) -> None:
+        app = self._build_app()
+        user = SimpleNamespace(
+            id=1,
+            username="admin",
+            password_hash="password-hash",
+            otp_secret="encrypted-secret",
+            otp_enabled=True,
+            is_active=True,
+        )
+        deactivated = SimpleNamespace(**{**vars(user), "is_active": False})
+        with (
+            patch("app.routers.ui.auth.auth_service.authenticate", new=AsyncMock(return_value=user)),
+            patch("app.routers.ui.auth.user_repository.get_by_id", new=AsyncMock(return_value=deactivated)),
+            patch("app.routers.ui.auth.auth_service.verify_otp_factor", new=AsyncMock()) as verify_otp_factor,
+            patch("app.routers.ui.auth.user_repository.update_last_login", new=AsyncMock()) as update_last_login,
+            TestClient(app) as client,
+        ):
+            login_page = client.get("/login")
+            client.post(
+                "/login",
+                data={
+                    "username": "admin",
+                    "password": "Password123!",
+                    "next": "/",
+                    "csrf_token": extract_csrf_token(login_page.text),
+                },
+                follow_redirects=False,
+            )
+            otp_page = client.get("/login/otp")
+            response = client.post(
+                "/login/otp",
+                data={"code": "123456", "csrf_token": extract_csrf_token(otp_page.text)},
+                follow_redirects=False,
+            )
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/login")
+        verify_otp_factor.assert_not_awaited()
+        update_last_login.assert_not_awaited()
+class SessionHelperTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _ENV.apply()
+
+    def test_session_timestamp_rejects_non_finite_values(self) -> None:
+        from app.dependencies.web import _session_timestamp
+
+        for value in ("nan", float("inf"), -1, None, "x"):
+            self.assertIsNone(_session_timestamp(value))
+        self.assertEqual(_session_timestamp(5), 5.0)
+
+    def test_pop_flashes_does_not_create_the_session_key(self) -> None:
+        from app.dependencies.web import pop_flashes
+
+        request = SimpleNamespace(session={})
+        self.assertEqual(pop_flashes(request), [])
+        self.assertNotIn("flashes", request.session)
+        request.session["flashes"] = [{"category": "info", "message": "x"}]
+        self.assertEqual(len(pop_flashes(request)), 1)
+        self.assertNotIn("flashes", request.session)
 
 if __name__ == "__main__":
     unittest.main()

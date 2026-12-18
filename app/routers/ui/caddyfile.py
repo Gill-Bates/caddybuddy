@@ -12,9 +12,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-logger = logging.getLogger(__name__)
-
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
@@ -39,6 +37,7 @@ from ._common import (
     validated_csrf_form,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -77,8 +76,7 @@ async def caddyfile_page(
     return render_template(request, "caddyfile.html", current_user=current_user, context=context)
 
 
-@router.post("/caddyfile")
-@limiter.limit("10/minute")
+@router.post("/caddyfile", dependencies=[Depends(rate_limit('10/minute'))])
 async def save_caddyfile(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -118,8 +116,7 @@ async def save_caddyfile(
     return redirect_to("/caddyfile")
 
 
-@router.post("/caddyfile/validate")
-@limiter.limit("20/minute")
+@router.post("/caddyfile/validate", dependencies=[Depends(rate_limit('20/minute'))])
 async def validate_caddyfile_only(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -156,8 +153,7 @@ async def validate_caddyfile_only(
     })
 
 
-@router.post("/caddyfile/onboard")
-@limiter.limit("5/minute")
+@router.post("/caddyfile/onboard", dependencies=[Depends(rate_limit('5/minute'))])
 async def run_onboarding(
     request: Request,
     session: AsyncSession = Depends(get_db_session),

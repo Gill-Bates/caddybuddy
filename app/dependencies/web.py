@@ -5,13 +5,13 @@
 #
 
 import hmac
+import math
 import re
 import secrets
 import time
-from base64 import b64encode
 from datetime import UTC, datetime
 from functools import cache
-from hashlib import sha256, sha384
+from hashlib import sha256
 from urllib.parse import unquote
 
 from fastapi import Depends, HTTPException, Request
@@ -37,7 +37,6 @@ _SESSION_CLOCK_SKEW_SECONDS = 60
 
 settings = get_settings()
 templates = Jinja2Templates(directory=settings.base_dir / "app" / "templates")
-_STATIC_DIR = (settings.base_dir / "app" / "static").resolve()
 
 
 def _format_datetime(value: datetime | None) -> str:
@@ -90,59 +89,13 @@ def _csrf_hmac(token: str) -> str:
     return hmac.new(_csrf_secret(), token.encode("utf-8"), sha256).hexdigest()
 
 
-@cache
-def _asset_integrity_cached(relative_path: str, mtime_ns: int, size: int) -> str:
-    """Return a cached SHA-384 SRI value for a specific file version."""
-    del mtime_ns, size
-    asset_path = (_STATIC_DIR / relative_path).resolve()
-    try:
-        asset_path.relative_to(_STATIC_DIR)
-    except ValueError as exc:
-        raise ValueError(f"Static asset path escapes static directory: {relative_path}") from exc
-
-    digest = sha384(asset_path.read_bytes()).digest()
-    return f"sha384-{b64encode(digest).decode('ascii')}"
-
-
-def asset_integrity(relative_path: str) -> str:
-    """Return a SHA-384 SRI value for a static asset under app/static."""
-    if settings.reload:
-        return _asset_integrity_live(relative_path)
-    return _asset_integrity_by_path(relative_path)
-
-
-@cache
-def _asset_integrity_by_path(relative_path: str) -> str:
-    """Return a process-cached SHA-384 SRI value for immutable production assets."""
-    asset_path = (_STATIC_DIR / relative_path).resolve()
-    try:
-        asset_path.relative_to(_STATIC_DIR)
-    except ValueError as exc:
-        raise ValueError(f"Static asset path escapes static directory: {relative_path}") from exc
-
-    digest = sha384(asset_path.read_bytes()).digest()
-    return f"sha384-{b64encode(digest).decode('ascii')}"
-
-
-def _asset_integrity_live(relative_path: str) -> str:
-    """Return a SHA-384 SRI value that tracks on-disk asset changes during reload mode."""
-    asset_path = (_STATIC_DIR / relative_path).resolve()
-    try:
-        asset_path.relative_to(_STATIC_DIR)
-    except ValueError as exc:
-        raise ValueError(f"Static asset path escapes static directory: {relative_path}") from exc
-
-    stat = asset_path.stat()
-    return _asset_integrity_cached(relative_path, stat.st_mtime_ns, stat.st_size)
-
-
 def _session_timestamp(value: object) -> float | None:
     """Return a positive float timestamp, or None when missing/invalid."""
     try:
         parsed = float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
-    if parsed <= 0:
+    if not math.isfinite(parsed) or parsed <= 0:
         return None
     return parsed
 
@@ -202,12 +155,10 @@ async def get_session_user(request: Request, session: AsyncSession) -> User | No
         request.session.clear()
         return None
 
-    # Check the configured absolute timeout from login.
     if (now - created_at) > settings.session_absolute_timeout_seconds:
         request.session.clear()
         return None
 
-    # Check the configured inactivity timeout from the last request.
     if (now - last_activity) > settings.session_inactivity_timeout_seconds:
         request.session.clear()
         return None
@@ -227,11 +178,12 @@ async def get_session_user(request: Request, session: AsyncSession) -> User | No
     # This catches DB resets, password changes, and OTP enrollment changes.
     stored_fingerprint = request.session.get("user_fingerprint")
     expected_fingerprint = user_session_fingerprint(user)
-    if stored_fingerprint != expected_fingerprint:
+    if not isinstance(stored_fingerprint, str) or not hmac.compare_digest(
+        stored_fingerprint, expected_fingerprint
+    ):
         request.session.clear()
         return None
 
-    # Update last activity timestamp (extends session by inactivity timeout)
     request.session["session_last_activity"] = now
     return user
 
@@ -310,9 +262,7 @@ def push_flash(request: Request, category: str, message: str) -> None:
 
 def pop_flashes(request: Request) -> list[dict[str, str]]:
     """Return and clear flash messages from the current session."""
-    flashes = list(request.session.get("flashes", []))
-    request.session["flashes"] = []
-    return flashes
+    return list(request.session.pop("flashes", []))
 
 
 def safe_redirect_path(path: str | None, *, fallback: str = "/") -> str:
@@ -395,7 +345,6 @@ def render_template(
         "current_user": current_user,
         "csrf_token": ensure_csrf_token(request),
         "csp_nonce": ensure_csp_nonce(request),
-        "asset_integrity": asset_integrity,
         "optional_url_path_for": optional_url_path_for,
         "flashes": pop_flashes(request),
         "build_info": get_build_info(),

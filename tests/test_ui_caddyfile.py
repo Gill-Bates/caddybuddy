@@ -85,7 +85,9 @@ class UICaddyfileTests(unittest.TestCase):
         css_path = Path(__file__).resolve().parents[1] / "app/static/css/app.css"
         css = css_path.read_text(encoding="utf-8")
 
-        column_block = css.split(".app-page--caddyfile>.app-grid>.col-12 {", 1)[1].split("}", 1)[0]
+        column_rule = re.search(r"\.app-page--caddyfile>\.app-grid>\.col-12 \{([^}]*)\}", css)
+        self.assertIsNotNone(column_rule, "Desktop Caddyfile column rule .app-page--caddyfile>.app-grid>.col-12 not found.")
+        column_block = column_rule.group(1)
         for declaration in ("overflow: visible;", "padding-inline: 0.35rem;", "margin-inline: -0.35rem;"):
             self.assertIn(
                 declaration,
@@ -101,6 +103,31 @@ class UICaddyfileTests(unittest.TestCase):
             ".app-page--caddyfile .caddyfile-editor-panel {\n        display: flex;\n        flex-direction: column;\n        width: 100%;\n        flex: 1 1 auto;\n        min-height: 30rem;\n        height: auto;\n        overflow: hidden;\n        align-self: stretch;\n    }",
             css,
             "Desktop Caddyfile panel must match the stable full-height card layout used on other pages.",
+        )
+
+    def test_code_editor_follows_programmatic_textarea_writes(self) -> None:
+        # Validate writes the formatted text into the textarea and dispatches "input".
+        root = Path(__file__).resolve().parents[1]
+        source = (root / "app/static/js/caddy-editor.js").read_text(encoding="utf-8")
+        self.assertIn('textarea.addEventListener("input", handleTextareaInput)', source)
+        self.assertIn('textarea.removeEventListener("input", handleTextareaInput)', source)
+        bundle = (root / "app/static/vendor/codemirror/caddybuddy-codemirror.js").read_text(encoding="utf-8")
+        self.assertRegex(bundle, r'addEventListener\("input",\w+\)')
+
+    def test_code_editors_use_16px_text_on_touch_devices(self) -> None:
+        # iOS Safari zooms into a focused field below 16px; CodeMirror's own theme sets 0.9rem.
+        css = (Path(__file__).resolve().parents[1] / "app/static/css/app.css").read_text(encoding="utf-8")
+        touch_rule = re.search(
+            r"@media \(hover: none\) and \(pointer: coarse\) \{\n\n    \.form-control,.*?\n\}\n",
+            css,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(touch_rule, "Touch-device media query that lifts inputs to 1rem not found.")
+
+        self.assertIn(
+            "    .caddyfile-editor-panel .cm-editor,\n    .sites-form-panel__config .cm-editor {\n        font-size: 1rem;\n    }",
+            touch_rule.group(0),
+            "Code editors must render 16px text on touch devices so iOS Safari does not zoom on focus.",
         )
 
     def test_caddyfile_mobile_css_keeps_horizontal_editor_scroll(self) -> None:

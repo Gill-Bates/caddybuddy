@@ -55,6 +55,15 @@ class EntityHardeningTests(unittest.TestCase):
                 enabled=True,
             )
 
+    def test_site_rejects_unsafe_upstream_url_parts(self) -> None:
+        cases = {
+            "http://user:pw@backend.internal:8080": "credentials",
+            "http://backend.internal:99999": "invalid port",
+            "http://backend\t.internal:8080": "control characters",
+        }
+        for url, message in cases.items():
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, message):
+                Site(site_name="Example Site", domain="example.com", upstream_url=url, enabled=True)
     def test_site_rejects_blank_site_name(self) -> None:
         with self.assertRaisesRegex(ValueError, "site_name cannot be empty"):
             Site(site_name=" ", domain="example.com", upstream_url="http://backend.internal:8080", enabled=True)

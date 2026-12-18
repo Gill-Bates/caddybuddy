@@ -1,4 +1,11 @@
+#
+# .github/workflows/docker-build.yml
+# Purpose: tag release - gate, build and scan each architecture from the ci.yml wheels, publish
+#   and attest the multi-arch index, then clean up registry objects and replace the GitHub Release.
+# Related: ci.yml (release gate and wheels), security.yml (manual rescan), docs-build.yml (Pages).
+#
 name: Docker Multi-Arch Build
+run-name: docker-build-${{ github.run_number }}
 
 on:
   push:
@@ -6,6 +13,7 @@ on:
       - 'v*'
   workflow_dispatch:
 
+# One lock for everything that writes release tags; a waiting run is never replaced.
 concurrency:
   group: docker-release
   cancel-in-progress: false
@@ -20,911 +28,604 @@ jobs:
   meta:
     name: Validate build metadata
     runs-on: ubuntu-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
       build_date: ${{ steps.meta.outputs.build_date }}
       version: ${{ steps.meta.outputs.version }}
-      is_newest: ${{ steps.newest.outputs.is_newest }}
+      matrix: ${{ steps.plan.outputs.matrix }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          persist-credentials: false
+          # Full commit history (no blobs) for the main-ancestry check.
+          fetch-depth: 0
+          filter: blob:none
 
-      - name: Validate Docker Hub secrets
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          : "${DOCKERHUB_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
-          : "${DOCKERHUB_TOKEN:?Missing DOCKERHUB_TOKEN secret}"
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
+      # Every run is a release from a tag, so the plan is always the full platform matrix.
+      - name: Resolve build plan
+        id: plan
+        run: python3 tools/release_meta.py plan
+
+      # Checked before CI so a wrong ref costs no test run; registry secrets are checked
+      # in the jobs that hold them.
       - name: Validate and set build metadata
         id: meta
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-        run: |
-          set -euo pipefail
+          RELEASE: 'true'
+          PUBLISH: 'true'
+        run: python3 tools/release_meta.py metadata
 
-          if ! echo "$DOCKERHUB_USERNAME" | grep -qE '^[a-z0-9][a-z0-9_-]{2,}$'; then
-            echo "ERROR: Invalid Docker Hub username/namespace: '$DOCKERHUB_USERNAME'"
-            exit 1
-          fi
+  # The release gate: no image is built before ruff and pytest passed, and the private
+  # wheels of this run (job `wheels` of ci.yml) exist for the build job below.
+  lint-test:
+    name: Lint & Test
+    needs: meta
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
-          if [ ! -f pyproject.toml ]; then
-            echo "ERROR: pyproject.toml not found"
-            exit 1
-          fi
+  # Recorded before anything is pushed: re-pointing a tag leaves its previous image or
+  # index untagged on Docker Hub, and prune-replaced deletes those at the end.
+  registry-snapshot:
+    name: Record registry state
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
 
-          # pyproject.toml [project] version is the single source of truth -
-          # app/utils/version.py reads the same key at runtime.
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])' | tr -d '[:space:]')"
-          if [ -z "$VERSION" ]; then
-            echo "ERROR: pyproject.toml has no [project] version"
-            exit 1
-          fi
+    steps:
+      - name: Checkout registry tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
-          if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'; then
-            echo "ERROR: Invalid version format: '$VERSION' (expected: X.Y, X.Y.Z or either with -suffix)"
-            exit 1
-          fi
-
-          # A release must always run from the v<VERSION> tag. Without this
-          # check a manual run on a branch could republish an existing
-          # ${VERSION} image from a different commit and move 'latest' with it.
-          if [[ "$GITHUB_REF_TYPE" != "tag" ]]; then
-            echo "ERROR: This workflow must run from a tag, but ref '${GITHUB_REF_NAME}' is a ${GITHUB_REF_TYPE}."
-            echo "Push tag v${VERSION}, or re-run this workflow selecting that tag as the ref."
-            exit 1
-          fi
-
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if [[ "$TAG_VERSION" != "$VERSION" ]]; then
-            echo "ERROR: Git tag (${GITHUB_REF_NAME}) does not match pyproject.toml version (${VERSION})"
-            exit 1
-          fi
-
-          BUILD_DATE="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
-
-          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
-      # A release must not travel backwards. Re-running this workflow on an
-      # older tag would otherwise pass every check above and move 'latest'
-      # onto the older image, then let the cleanup job delete the newer tag.
-      # Only the highest version this repository has ever published moves
-      # 'latest' or prunes anything; an older re-run still republishes its
-      # own version tag, it just cannot rewrite the newer release's history.
-      - name: Determine whether this is the newest release
-        id: newest
+      # A failed snapshot only means nothing is pruned later; it never blocks a release.
+      - name: Record digests reachable from tags
+        continue-on-error: true
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          REPOSITORY: caddybuddy
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          set -euo pipefail
+        run: python3 tools/prune_replaced.py snapshot "$RUNNER_TEMP/registry-before.json"
 
-          hub_token="$(
-            jq -nc \
-              --arg username "$DOCKERHUB_USERNAME" \
-              --arg password "$DOCKERHUB_TOKEN" \
-              '{username: $username, password: $password}' \
-            | curl -fsSL \
-                -H 'Content-Type: application/json' \
-                -d @- \
-                'https://hub.docker.com/v2/users/login/' \
-            | jq -r '.token // .access_token // empty'
-          )"
-
-          if [[ -z "$hub_token" ]]; then
-            echo "ERROR: Failed to obtain Docker Hub API token"
-            exit 1
-          fi
-
-          api_base="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${REPOSITORY}/tags"
-          next_url="${api_base}?page_size=100"
-          : > published-tags.txt
-
-          # A repository that does not exist yet answers 404 - the very first
-          # release, not an error, since it has no published tag to outrank.
-          while [[ -n "$next_url" && "$next_url" != "null" ]]; do
-            response="$(curl -fsSL -H "Authorization: Bearer ${hub_token}" "$next_url" || true)"
-            [[ -n "$response" ]] || break
-            printf '%s' "$response" | jq -r '.results[].name' >> published-tags.txt
-            next_url="$(printf '%s' "$response" | jq -r '.next // empty')"
-          done
-
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import os
-          import re
-          import sys
-
-          # Architecture fragments (1.5.0-amd64) parse as prereleases of
-          # 1.5.0 and would otherwise be compared as versions. They are
-          # build artefacts of this workflow, not releases.
-          ARCH_SUFFIXES = {"amd64", "arm64"}
-          VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?$")
-
-          def key(tag):
-              match = VERSION_RE.match(tag)
-              if not match:
-                  return None
-              suffix = match.group(2)
-              if suffix in ARCH_SUFFIXES:
-                  return None
-              release = tuple(int(part) for part in match.group(1).split("."))
-              return (release, (0, suffix) if suffix else (1, ""))
-
-          current = os.environ["VERSION"]
-          current_key = key(current)
-          assert current_key is not None, f"unparseable version: {current}"
-
-          with open("published-tags.txt", encoding="utf-8") as handle:
-              published = {line.strip() for line in handle if line.strip()}
-
-          newer = sorted(
-              tag for tag in published
-              if (tag_key := key(tag)) is not None and tag_key > current_key
-          )
-
-          if newer:
-              print(f"Newer versions already published: {', '.join(newer)}", file=sys.stderr)
-              print(f"{current} will be republished, but 'latest' stays put "
-                    "and nothing is pruned.", file=sys.stderr)
-              print("is_newest=false")
-          else:
-              print(f"{current} is the newest published version.", file=sys.stderr)
-              print("is_newest=true")
-          PY
+      - name: Upload registry snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-before
+          path: ${{ runner.temp }}/registry-before.json
+          retention-days: 1
+          if-no-files-found: ignore
 
   build:
     name: Build ${{ matrix.arch }} image
-    needs: meta
+    # Starts only after lint-test passed, so nothing is built or pushed from failing code.
+    needs: [meta, registry-snapshot, lint-test]
     env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       VERSION: ${{ needs.meta.outputs.version }}
       IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-            platform: linux/amd64
-            cache_scope: caddybuddy-amd64
-            test_image: caddybuddy:test-amd64
-            container_name: caddybuddy-test-amd64
-            mock_container: caddy-mock-amd64
-            network: smoke-amd64
-            smoke_dir: smoke-test-amd64
-            image_suffix: amd64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            platform: linux/arm64
-            cache_scope: caddybuddy-arm64
-            test_image: caddybuddy:test-arm64
-            container_name: caddybuddy-test-arm64
-            mock_container: caddy-mock-arm64
-            network: smoke-arm64
-            smoke_dir: smoke-test-arm64
-            image_suffix: arm64
+      matrix: ${{ fromJson(needs.meta.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
-      actions: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
 
-      - name: Generate BUILD_INFO
-        run: |
-          set -euo pipefail
-          cat > BUILD_INFO <<EOF
-          GIT_SHA=${{ github.sha }}
-          BUILD_DATE=${{ needs.meta.outputs.build_date }}
-          EOF
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-        with:
-          cache-binary: false
-          driver-opts: |
-            image=moby/buildkit:v0.16.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      # The wheels the gate's check legs tested, built once in this run for this architecture
+      # (ci.yml job `wheels`, same commit). The image build never builds or fetches them itself.
+      - name: Download the tested wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheel-artifact
+
+      # Hash list verified on the runner; only the wheels subdirectory becomes the build context.
+      - name: Verify the wheel artifact
+        run: python3 tools/private_wheels.py --lock uv.lock verify "$RUNNER_TEMP/wheel-artifact" >/dev/null
+
+      - name: Generate BUILD_INFO
+        env:
+          GIT_SHA: ${{ github.sha }}
+          BUILD_DATE: ${{ needs.meta.outputs.build_date }}
+        run: printf 'GIT_SHA=%s\nBUILD_DATE=%s\n' "$GIT_SHA" "$BUILD_DATE" > BUILD_INFO
+
+      # build-push-action provides the runtime token the type=gha cache needs. The image is
+      # loaded locally and pushed later with `docker push`, so BuildKit adds no attestations.
+      # Cache trust boundary: keep every low-trust trigger away from a write-capable cache mode.
+      - name: Build image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: runtime
+          platforms: ${{ matrix.platform }}
+          pull: true
+          load: true
+          push: false
+          cache-from: type=gha,scope=caddybuddy-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=caddybuddy-${{ matrix.arch }}
+          # Replaces the empty `wheels` stage of the Dockerfile; the build holds no token.
+          build-contexts: |
+            wheels=${{ runner.temp }}/wheel-artifact/wheels
+          build-args: |
+            APP_VERSION=${{ env.VERSION }}
+            GIT_SHA=${{ github.sha }}
+            BUILD_DATE=${{ needs.meta.outputs.build_date }}
+          tags: ${{ env.IMAGE_NAME }}:${{ env.VERSION }}-${{ matrix.arch }}
+
+      # Every later check, the scan and the push refer to this ID, not to the mutable tag.
+      # It is the config digest (classic image store) or the manifest digest (containerd store).
+      - name: Record image ID
+        id: image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: python3 tools/release_publish.py image-id --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test image
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+          ARCH: ${{ matrix.arch }}
+          PLATFORM: ${{ matrix.platform }}
+        run: python3 tools/smoke_image.py --image "$IMAGE_ID" --arch "$ARCH" --platform "$PLATFORM" --version "$VERSION"
+
+      # The verified checker of the artifact checks the recorded image ID: read-only mounts, no
+      # network, the image's own Python. Exit code 1 (findings) or 2 (unusable input) fails the step.
+      - name: Verify private packages ship compiled code only
+        env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/private_wheels.py --lock uv.lock expected > "$RUNNER_TEMP/expected-private.txt"
+          site=/opt/venv/lib/python3.14/site-packages
+          docker run --rm --network none --entrypoint python \
+            -v "$RUNNER_TEMP/wheel-artifact/checker:/check:ro" -v "$RUNNER_TEMP/expected-private.txt:/expected.txt:ro" \
+            "$IMAGE_ID" /check/check_private_packages.py tree "$site" \
+            --expected /expected.txt --local-wheel-prefix file:///tmp/libs-wheels/
+          # Every compiled module, submodules included, must load on this platform; none found fails.
+          docker run --rm --network none --entrypoint python \
+            -v "$PWD/tools/private_wheels.py:/check/private_wheels.py:ro" \
+            "$IMAGE_ID" /check/private_wheels.py imports "$site" >/dev/null
+
+      # Complete report first: no severity, fix-state or ignore filter. The scanner version is the
+      # default of the SHA-pinned action revision (v0.70.0); the verdict derives in the next step.
+      - name: Trivy vulnerability scan
+        id: trivy_scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
+        with:
+          cache: 'false'
+          image-ref: ${{ steps.image.outputs.image_id }}
+          format: 'json'
+          output: 'trivy-${{ matrix.arch }}.json'
+          # Lists every package, so a clean scan still proves which targets it covered.
+          list-all-pkgs: true
+          # Source secrets and misconfiguration are not part of the image gate.
+          scanners: 'vuln'
+          vuln-type: 'os,library'
+          timeout: '10m'
+
+      # Fixable CRITICAL/HIGH block; an unreadable report fails (exit 2). Skipped when the
+      # scan never ran, so the real failure is not buried.
+      - name: Evaluate Trivy report
+        if: always() && steps.trivy_scan.conclusion != 'skipped'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          python3 tools/trivy_report.py status "trivy-${ARCH}.json" \
+            --expect-class os-pkgs --expect-class lang-pkgs \
+            --ignorefile .trivyignore --fail-on-findings true \
+            --verdict-file "trivy-${ARCH}.status" \
+            --summary-title "Trivy (${ARCH})" --list 20 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Trivy findings (${{ matrix.arch }})
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-findings-${{ matrix.arch }}
+          path: |
+            trivy-${{ matrix.arch }}.json
+            trivy-${{ matrix.arch }}.status
+          retention-days: 30
+          if-no-files-found: warn
+
+      # Declared before the push, so cleanup-arch-tags deletes exactly the tags that
+      # may exist, whatever happens to this job after the push.
+      - name: Declare fragment tag intent
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: mkdir -p intents && printf '%s' "$ARCH" > "intents/${ARCH}"
+
+      - name: Upload fragment tag intent
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fragment-intent-${{ matrix.arch }}
+          path: intents/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+      # Credentials enter the job only after the image passed smoke test and scan.
+      - name: Check registry secrets
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${REGISTRY_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
+          : "${REGISTRY_PASSWORD:?Missing DOCKERHUB_TOKEN secret}"
+
+      # Credential window: login directly before the push, logout directly after it.
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build image for smoke tests
-        run: |
-          set -euo pipefail
-          docker buildx build \
-            --pull \
-            --no-cache \
-            --platform "${{ matrix.platform }}" \
-            --target runtime \
-            --load \
-            --cache-from type=gha,scope=${{ matrix.cache_scope }} \
-            --cache-to type=gha,mode=max,scope=${{ matrix.cache_scope }} \
-            --build-arg "APP_VERSION=${VERSION}" \
-            --build-arg "GIT_SHA=${{ github.sha }}" \
-            --build-arg "BUILD_DATE=${{ needs.meta.outputs.build_date }}" \
-            -t "${{ matrix.test_image }}" \
-            -f docker/Dockerfile \
-            .
-
-      - name: Smoke test (${{ matrix.arch }})
-        run: |
-          set -euo pipefail
-          IMAGE="${{ matrix.test_image }}"
-
-          cleanup() {
-            docker rm -f "${{ matrix.container_name }}" 2>/dev/null || true
-            docker rm -f "${{ matrix.mock_container }}" 2>/dev/null || true
-            docker network rm "${{ matrix.network }}" 2>/dev/null || true
-            sudo rm -rf "${{ matrix.smoke_dir }}"
-          }
-          trap cleanup EXIT
-
-          mkdir -p "${{ matrix.smoke_dir }}/data"
-          printf '### MANAGED BY CADDYBUDDY ###\n' > "${{ matrix.smoke_dir }}/Caddyfile"
-          sudo chown -R 1000:1000 "${{ matrix.smoke_dir }}/data"
-          sudo chown 1000:1000 "${{ matrix.smoke_dir }}/Caddyfile"
-
-          docker network create "${{ matrix.network }}"
-
-          # Mock Caddy API
-          docker run -d --name "${{ matrix.mock_container }}" \
-            --network "${{ matrix.network }}" \
-            python:3.13-alpine \
-            python -c 'from http.server import BaseHTTPRequestHandler, HTTPServer
-          class H(BaseHTTPRequestHandler):
-              def do_GET(self):
-                  self.send_response(200)
-                  self.send_header("Content-Type", "application/json")
-                  self.end_headers()
-                  self.wfile.write(b"{}")
-              def do_POST(self):
-                  self.send_response(200)
-                  self.send_header("Content-Type", "application/json")
-                  self.end_headers()
-                  self.wfile.write(b"{}")
-              def log_message(self, *_):
-                  pass
-          HTTPServer(("0.0.0.0", 2019), H).serve_forever()'
-
-          docker run -d --name "${{ matrix.container_name }}" \
-            --platform "${{ matrix.platform }}" \
-            --network "${{ matrix.network }}" \
-            -e CB_SECRET_KEY="ci-smoke-test-key-not-for-production" \
-            -e LOG_LEVEL="DEBUG" \
-            -v "$PWD/${{ matrix.smoke_dir }}/Caddyfile:/app/Caddyfile" \
-            -v "$PWD/${{ matrix.smoke_dir }}/data:/app/data" \
-            "$IMAGE"
-
-          echo "Waiting for health endpoint..."
-          for i in $(seq 1 45); do
-            if ! docker ps -q -f name="${{ matrix.container_name }}" | grep -q .; then
-              echo "✗ Container exited during startup after ${i}s"
-              docker logs "${{ matrix.container_name }}" 2>&1 || true
-              exit 1
-            fi
-
-            if docker exec "${{ matrix.container_name }}" \
-                python -c 'import sys, urllib.request; response = urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health", timeout=3); sys.exit(0 if response.status < 500 else 1)' > /dev/null 2>&1; then
-              echo "✓ Health check passed after ${i}s"
-              break
-            fi
-
-            if [[ $i -eq 45 ]]; then
-              echo "✗ Health check timeout after 45s"
-              docker logs "${{ matrix.container_name }}" 2>&1 || true
-              exit 1
-            fi
-
-            sleep 1
-          done
-
-          if docker exec "${{ matrix.container_name }}" sh -c 'command -v caddy' > /dev/null 2>&1; then
-            echo "✗ caddy binary must not be installed in the CaddyBuddy image"
-            docker exec "${{ matrix.container_name }}" sh -c 'command -v caddy && caddy version || true'
-            exit 1
-          fi
-
-          echo "✓ caddy binary is not installed"
-
-          version_seen="$(docker exec "${{ matrix.container_name }}" \
-            python -c 'import sys, urllib.request, json; sys.stdout.write(json.load(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/health"))["version"])')"
-          if [[ "$version_seen" != "$VERSION" ]]; then
-            echo "✗ Running image reports version '${version_seen}', expected '${VERSION}'"
-            exit 1
-          fi
-          echo "✓ Image reports version ${VERSION}"
-
-      - name: Tag image for push
-        run: |
-          set -euo pipefail
-          docker tag "${{ matrix.test_image }}" "${IMAGE_NAME}:${VERSION}-${{ matrix.image_suffix }}"
-
-      - name: Trivy vulnerability scan
-        uses: aquasecurity/trivy-action@master
-        with:
-          cache: 'false'
-          image-ref: '${{ matrix.test_image }}'
-          format: 'json'
-          output: 'trivy-${{ matrix.image_suffix }}.json'
-          exit-code: '1'
-          ignore-unfixed: true
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-          timeout: '10m'
-          trivyignores: '.trivyignore'
-
-      - name: Generate Trivy summary (${{ matrix.arch }})
-        if: always()
-        run: |
-          set -euo pipefail
-          ARCH="${{ matrix.image_suffix }}"
-          FILE="trivy-${ARCH}.json"
-
-          if [[ ! -f "$FILE" ]]; then
-            echo "### Trivy (${ARCH}): Scan failed — no results file" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "$FILE" 2>/dev/null || echo 0)
-          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' "$FILE" 2>/dev/null || echo 0)
-
-          if (( CRITICAL == 0 && HIGH == 0 )); then
-            SUMMARY="✅ No HIGH/CRITICAL vulnerabilities found"
-          else
-            SUMMARY="⚠️ ${CRITICAL} CRITICAL, ${HIGH} HIGH vulnerabilities"
-          fi
-
-          echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
-          if (( CRITICAL > 0 || HIGH > 0 )); then
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' \
-              "$FILE" 2>/dev/null | head -20 >> "$GITHUB_STEP_SUMMARY" || true
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload Trivy findings (${{ matrix.arch }})
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: trivy-findings-${{ matrix.image_suffix }}
-          path: trivy-${{ matrix.image_suffix }}.json
-          retention-days: 14
-          if-no-files-found: warn
-
+      # The tag must still name the scanned image ID, else the step fails before the push. The
+      # digest comes from the push output (exactly one), never from a lookup by tag afterwards.
       - name: Push arch-specific image
-        run: |
-          set -euo pipefail
-          docker push "${IMAGE_NAME}:${VERSION}-${{ matrix.image_suffix }}"
+        env:
+          ARCH: ${{ matrix.arch }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: python3 tools/release_publish.py push --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" --expect-id "$IMAGE_ID" --out "digests/${ARCH}"
 
-      # The manifest is assembled from these digests rather than from the
-      # arch tags. A digest names one immutable image; a tag can be
-      # overwritten between this push and the manifest job.
-      - name: Record image digest
-        run: |
-          set -euo pipefail
-          mkdir -p digests
-
-          digest="$(docker buildx imagetools inspect \
-            "${IMAGE_NAME}:${VERSION}-${{ matrix.image_suffix }}" \
-            --format '{{.Manifest.Digest}}')"
-
-          case "$digest" in
-            sha256:*) ;;
-            *)
-              echo "ERROR: unexpected digest for ${{ matrix.image_suffix }}: '${digest}'"
-              exit 1
-              ;;
-          esac
-
-          printf '%s' "$digest" > "digests/${{ matrix.image_suffix }}"
-          echo "${{ matrix.image_suffix }} -> ${digest}"
+      - name: Log out of Docker Hub
+        if: always()
+        run: docker logout "$REGISTRY"
 
       - name: Upload image digest (${{ matrix.arch }})
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: image-digest-${{ matrix.image_suffix }}
-          path: digests/${{ matrix.image_suffix }}
+          name: image-digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
           retention-days: 1
           if-no-files-found: error
 
   create-manifest:
-    name: Create multi-arch manifest
-    needs: [meta, build]
-    if: needs.build.result == 'success'
-    runs-on: ubuntu-24.04
+    name: Publish multi-arch index
+    needs: [meta, build, lint-test]
+    # needs.build.result is only 'success' if every matrix leg succeeded. The first public
+    # write also waits for the gate.
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.lint-test.result == 'success'
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-      VERSION: ${{ needs.meta.outputs.version }}
-      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
-      IS_NEWEST: ${{ needs.meta.outputs.is_newest }}
     permissions:
       contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      MATRIX: ${{ needs.meta.outputs.matrix }}
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
+    outputs:
+      index_digest: ${{ steps.publish.outputs.index_digest }}
+      latest_published: ${{ steps.latest.outputs.latest_published }}
 
     steps:
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v4
+      # Only the shared job helper and the release tools are needed in this job.
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Check registry secrets
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          : "${REGISTRY_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
+          : "${REGISTRY_PASSWORD:?Missing DOCKERHUB_TOKEN secret}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Download image digests
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: image-digest-*
+          path: digests/
+          merge-multiple: true
+
+      # Dry-run assembly checks the platforms before any tag changes; they come from the
+      # build matrix, so a missing architecture cannot shrink the expectation.
+      - name: Assemble and verify index
+        run: python3 tools/release_publish.py assemble --image "$IMAGE_NAME" --digests-dir digests --work-dir "$RUNNER_TEMP/index"
+
+      # Credential window: login directly before the writes, logout directly after them.
+      - name: Log in to registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Download image digests
-        uses: actions/download-artifact@v7
+      # Writes the index to the version tag, replacing a previous build of the same
+      # version, and compares the registry's copy with the verified index and the matrix.
+      - name: Publish and verify version tag
+        id: publish
+        run: python3 tools/release_publish.py publish --image "$IMAGE_NAME" --work-dir "$RUNNER_TEMP/index"
+
+      # latest is decided on a fresh tag listing: only the newest stable release moves it,
+      # so a re-run of an older tag never moves it backwards.
+      - name: Move latest
+        id: latest
+        env:
+          INDEX_DIGEST: ${{ steps.publish.outputs.index_digest }}
+        run: python3 tools/release_publish.py latest --image "$IMAGE_NAME" --version "$VERSION" --digest "$INDEX_DIGEST"
+
+      - name: Log out of registry
+        if: always()
+        run: docker logout "$REGISTRY"
+
+  attest:
+    name: Attest image index
+    needs: [meta, create-manifest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Only this job gets the attestation scopes. No storage record: those exist only
+    # for organization-owned repositories, and this repository is user-owned.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
+
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          pattern: image-digest-*
-          path: digests/
-          merge-multiple: true
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
-      - name: Create and push manifest
+      - name: Check registry secrets
+        env:
+          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
-          set -euo pipefail
+          : "${REGISTRY_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
+          : "${REGISTRY_PASSWORD:?Missing DOCKERHUB_TOKEN secret}"
 
-          shopt -s nullglob
-          digest_files=(digests/*)
-          if (( ${#digest_files[@]} == 0 )); then
-            echo "ERROR: no image digests were published by the build jobs"
-            exit 1
-          fi
+      # push-to-registry needs the credential for the attest action, so this job
+      # holds nothing else: login, attest, logout.
+      - name: Log in to registry
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-          declare -a sources=()
-          echo "Assembling index from:"
-          for file in "${digest_files[@]}"; do
-            arch="$(basename "$file")"
-            digest="$(tr -d '[:space:]' < "$file")"
-            sources+=("${IMAGE_NAME}@${digest}")
-            echo "  linux/${arch}  ${digest}"
-          done
+      # Build provenance of the index digest. subject-name is the image name without
+      # a tag; inputs checked against action.yml of the pinned version.
+      - name: Attest index digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ env.INDEX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
 
-          docker buildx imagetools create \
-            --tag "${IMAGE_NAME}:${VERSION}" \
-            "${sources[@]}"
-          echo "Pushed manifest: ${IMAGE_NAME}:${VERSION}"
+      - name: Log out of registry
+        if: always()
+        run: docker logout "$REGISTRY"
 
-          # 'latest' moves only for a stable release, and only when this
-          # really is the newest one - see the meta job's is_newest probe.
-          if [[ "$VERSION" == *-* ]]; then
-            echo "Skipping 'latest': ${VERSION} is a prerelease"
-          elif [[ "$IS_NEWEST" != "true" ]]; then
-            echo "Skipping 'latest': a newer version is already published, and 'latest' must never move backwards"
-          else
-            docker buildx imagetools create \
-              --tag "${IMAGE_NAME}:latest" \
-              "${sources[@]}"
-            echo "Pushed manifest: ${IMAGE_NAME}:latest"
-          fi
-
-  # Deliberately always(): the arch tags are pushed by the build jobs, but
-  # only the manifest above makes them redundant. If a later architecture or
-  # the manifest step fails, the earlier architecture's tag is already on
-  # Docker Hub with nothing left to remove it. This job removes them on every
-  # outcome, cancellation included.
+  # Always runs, so a failed leg or index write leaves no fragment tags on Docker Hub; it
+  # deletes only the tags the build legs declared (an unpushed one is a 404).
   cleanup-arch-tags:
     name: Remove architecture fragment tags
     needs: [meta, build, create-manifest]
-    if: always()
-    runs-on: ubuntu-24.04
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
 
     steps:
-      - name: Download image digests
-        id: digests
-        continue-on-error: true
-        uses: actions/download-artifact@v7
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          pattern: image-digest-*
-          path: digests/
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Download fragment tag intents
+        id: intents
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: fragment-intent-*
+          path: intents/
           merge-multiple: true
 
+      # continue-on-error keeps the job reachable; this step stops a failed download
+      # from passing as an empty intent list.
+      - name: Fail when the intent download failed
+        if: steps.intents.outcome == 'failure'
+        run: |
+          echo "::error::Fragment tag intents could not be downloaded; fragment tags may remain on Docker Hub."
+          exit 1
+
+      # Only fragment tags are accepted by the tool; any answer but success or 404 fails.
       - name: Delete architecture tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          REPOSITORY: caddybuddy
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          set -euo pipefail
+        run: python3 tools/release_newest.py delete --version "$VERSION" --repo "$IMAGE_NAME" --intents-dir intents
 
-          if [[ -z "${VERSION}" ]]; then
-            echo "No version resolved - nothing was pushed, nothing to clean up."
-            exit 0
-          fi
-
-          shopt -s nullglob
-          digest_files=(digests/*)
-          if (( ${#digest_files[@]} == 0 )); then
-            echo "No image digests were published - no architecture tags exist."
-            exit 0
-          fi
-
-          hub_token="$(
-            jq -nc \
-              --arg username "$DOCKERHUB_USERNAME" \
-              --arg password "$DOCKERHUB_TOKEN" \
-              '{username: $username, password: $password}' \
-            | curl -fsSL \
-                -H 'Content-Type: application/json' \
-                -d @- \
-                'https://hub.docker.com/v2/users/login/' \
-            | jq -r '.token // .access_token // empty'
-          )"
-
-          if [[ -z "$hub_token" ]]; then
-            echo "ERROR: Failed to obtain Docker Hub API token"
-            exit 1
-          fi
-
-          api_base="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${REPOSITORY}/tags"
-
-          for file in "${digest_files[@]}"; do
-            tag="${VERSION}-$(basename "$file")"
-            status_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-              -X DELETE \
-              -H "Authorization: Bearer ${hub_token}" \
-              "${api_base}/${tag}")"
-
-            case "$status_code" in
-              202|204) echo "Deleted fragment tag: ${tag}" ;;
-              404)     echo "Fragment tag already absent: ${tag}" ;;
-              *)
-                echo "ERROR: Failed to delete '${tag}' (HTTP ${status_code})"
-                exit 1
-                ;;
-            esac
-          done
-
-  # The destructive step: it deletes every published tag except the current
-  # version and 'latest'. Gated on is_newest as well, so an older re-run
-  # cannot delete the newer releases that came after it. Ordered after the
-  # fragment cleanup so the two are not racing to delete the same tags.
+  # The destructive one: deletes the releases older than this one. It runs only when
+  # latest was really moved, and the tool re-reads the tags itself.
   cleanup-dockerhub-tags:
-    name: Keep only latest and current version tag
-    needs: [meta, create-manifest, cleanup-arch-tags]
+    name: Delete older releases from Docker Hub
+    needs: [meta, create-manifest, attest, cleanup-arch-tags]
     if: >-
+      !cancelled() &&
       needs.create-manifest.result == 'success' &&
+      needs.attest.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
-      needs.meta.outputs.is_newest == 'true'
-    runs-on: ubuntu-24.04
+      needs.create-manifest.outputs.latest_published == 'true'
+    runs-on: ubuntu-latest
+    # Deletion is verified with polling loops, so cap the total runtime.
     timeout-minutes: 30
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     permissions:
       contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
 
     steps:
-      - name: Delete all non-current Docker Hub tags
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Delete older releases
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          REPOSITORY: caddybuddy
-          VERSION: ${{ needs.meta.outputs.version }}
-        run: |
-          set -euo pipefail
-
-          if ! command -v jq >/dev/null 2>&1; then
-            echo "ERROR: jq is required for Docker Hub tag cleanup"
-            exit 1
-          fi
-
-          keep_version="${VERSION}"
-          keep_latest="latest"
-          api_base="https://hub.docker.com/v2/namespaces/${DOCKERHUB_USERNAME}/repositories/${REPOSITORY}/tags"
-
-          list_tags() {
-            local next_url="${api_base}?page_size=100"
-            local response=""
-
-            while [[ -n "$next_url" && "$next_url" != "null" ]]; do
-              response="$(curl -fsSL \
-                -H "Authorization: Bearer ${hub_token}" \
-                "$next_url")"
-
-              printf '%s' "$response" | jq -r '.results[].name'
-              next_url="$(printf '%s' "$response" | jq -r '.next // empty')"
-            done
-          }
-
-          wait_for_tag_absent() {
-            local tag="$1"
-            local tag_url="${api_base}/${tag}"
-            local status_code=""
-
-            for _ in $(seq 1 12); do
-              status_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-                -H "Authorization: Bearer ${hub_token}" \
-                "$tag_url")"
-
-              case "$status_code" in
-                404)
-                  echo "Confirmed tag absent: $tag"
-                  return 0
-                  ;;
-                200)
-                  sleep 5
-                  ;;
-                *)
-                  echo "ERROR: Failed to verify deletion for '$tag' (HTTP $status_code)"
-                  return 1
-                  ;;
-              esac
-            done
-
-            echo "ERROR: Tag still visible after cleanup propagation: $tag"
-            return 1
-          }
-
-          echo "Keeping Docker Hub tags:"
-          echo "  ${DOCKERHUB_USERNAME}/${REPOSITORY}:${keep_version}"
-          echo "  ${DOCKERHUB_USERNAME}/${REPOSITORY}:${keep_latest}"
-
-          token_response="$(
-            jq -nc \
-              --arg username "$DOCKERHUB_USERNAME" \
-              --arg password "$DOCKERHUB_TOKEN" \
-              '{username: $username, password: $password}' \
-            | curl -fsSL \
-                -H 'Content-Type: application/json' \
-                -d @- \
-                'https://hub.docker.com/v2/users/login/'
-          )"
-
-          hub_token="$(printf '%s' "$token_response" | jq -r '.token // .access_token // empty')"
-          if [[ -z "$hub_token" ]]; then
-            echo "ERROR: Failed to obtain Docker Hub API token"
-            printf '%s\n' "$token_response"
-            exit 1
-          fi
-
-          declare -a tags_to_delete=()
-          while IFS= read -r tag; do
-            [[ -n "$tag" ]] || continue
-
-            if [[ "$tag" == "$keep_version" || "$tag" == "$keep_latest" ]]; then
-              echo "Keeping tag: $tag"
-              continue
-            fi
-
-            tags_to_delete+=("$tag")
-          done < <(list_tags)
-
-          for tag in "${tags_to_delete[@]}"; do
-            echo "Deleting tag: $tag"
-            status_code="$(curl -sS -o /dev/null -w '%{http_code}' \
-              -X DELETE \
-              -H "Authorization: Bearer ${hub_token}" \
-              "${api_base}/${tag}")"
-
-            case "$status_code" in
-              202|204)
-                echo "Deleted tag: $tag"
-                wait_for_tag_absent "$tag"
-                ;;
-              404)
-                echo "Tag already absent: $tag"
-                ;;
-              *)
-                echo "ERROR: Failed to delete tag '$tag' (HTTP $status_code)"
-                exit 1
-                ;;
-            esac
-          done
-
-          declare -A remaining_tags=()
-          while IFS= read -r tag; do
-            [[ -n "$tag" ]] || continue
-            remaining_tags["$tag"]=1
-
-            if [[ "$tag" != "$keep_version" && "$tag" != "$keep_latest" ]]; then
-              echo "ERROR: Unexpected tag remained after cleanup: $tag"
-              exit 1
-            fi
-          done < <(list_tags | sort -u)
-
-          for tag in "$keep_latest" "$keep_version"; do
-            if [[ -z "${remaining_tags[$tag]:-}" ]]; then
-              echo "ERROR: Expected tag missing after cleanup: $tag"
-              exit 1
-            fi
-          done
+        run: python3 tools/release_newest.py prune --version "$VERSION" --repo "$IMAGE_NAME"
 
   create-release:
     name: Create GitHub Release
-    needs: [meta, create-manifest, cleanup-arch-tags]
+    needs: [meta, create-manifest, attest, cleanup-arch-tags, cleanup-dockerhub-tags]
+    # The pruning job is skipped when latest did not move; a skipped result must not
+    # block the release, a failed fragment or prune cleanup does.
     if: >-
+      !cancelled() &&
       needs.create-manifest.result == 'success' &&
-      needs.cleanup-arch-tags.result == 'success'
+      needs.attest.result == 'success' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      needs.cleanup-dockerhub-tags.result != 'failure'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       VERSION: ${{ needs.meta.outputs.version }}
       IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
+      ARCHES: ${{ join(fromJson(needs.meta.outputs.matrix).include.*.arch, ' ') }}
+      LATEST_MOVED: ${{ needs.create-manifest.outputs.latest_published }}
     permissions:
       contents: write
       actions: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+          persist-credentials: false
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
       - name: Download Trivy findings
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: trivy-findings-*
           path: trivy-reports/
           merge-multiple: false
 
-      - name: Create or update GitHub Release
-        uses: actions/github-script@v9
+      # Deletes every release of the tag, then drafts, attaches, checks and publishes
+      # a new one (.github/scripts/create-release.js).
+      - name: Replace GitHub Release
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const version = process.env.VERSION;
-            const imageName = process.env.IMAGE_NAME;
-            const isPrerelease = version.includes('-');
+            const createRelease = require('./.github/scripts/create-release.js');
+            await createRelease({ github, context });
 
-            function parseTrivyStatus(arch) {
-              const file = path.join('trivy-reports', `trivy-findings-${arch}`, `trivy-${arch}.json`);
-              try {
-                const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-                let critical = 0, high = 0;
-                for (const result of (data.Results || [])) {
-                  for (const vuln of (result.Vulnerabilities || [])) {
-                    if (vuln.Severity === 'CRITICAL') critical++;
-                    else if (vuln.Severity === 'HIGH') high++;
-                  }
-                }
-                return (critical === 0 && high === 0)
-                  ? '✅ No HIGH/CRITICAL vulnerabilities found'
-                  : `⚠️ ${critical} CRITICAL, ${high} HIGH vulnerabilities`;
-              } catch {
-                return '❓ Report unavailable';
-              }
-            }
+  # Last job: deletes every snapshot digest no tag reaches any more (replaced version index
+  # and children, a replaced latest, deleted fragments).
+  prune-replaced:
+    name: Delete replaced registry objects
+    needs: [meta, lint-test, build, create-manifest, attest, cleanup-arch-tags, cleanup-dockerhub-tags, create-release]
+    if: >-
+      !cancelled() &&
+      needs.create-manifest.result == 'success' && needs.create-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      IMAGE_NAME: ${{ format('{0}/caddybuddy', secrets.DOCKERHUB_USERNAME) }}
 
-            function normalizeVersion(value) {
-              const main = value.split('-', 1)[0];
-              const parts = main.split('.');
-              while (parts.length < 3) {
-                parts.push('0');
-              }
-              return parts.join('.');
-            }
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
 
-            function extractVersionSection(markdown, targetVersion) {
-              const headingPattern = /^## \[([^\]]+)\] - .+$/gm;
-              let startIndex = -1;
-              let endIndex = markdown.length;
-              const normalizedTargetVersion = normalizeVersion(targetVersion);
-              let match;
+      - name: Download registry snapshot
+        id: snapshot
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: registry-before
+          path: snapshot/
 
-              while ((match = headingPattern.exec(markdown)) !== null) {
-                if (
-                  startIndex === -1 &&
-                  (match[1] === targetVersion || normalizeVersion(match[1]) === normalizedTargetVersion)
-                ) {
-                  startIndex = match.index;
-                  continue;
-                }
-                if (startIndex !== -1) {
-                  endIndex = match.index;
-                  break;
-                }
-              }
+      - name: Report a missing snapshot
+        if: steps.snapshot.outcome != 'success'
+        run: echo "::notice::No registry snapshot was recorded; replaced objects are not pruned."
 
-              if (startIndex === -1) {
-                return null;
-              }
-              const section = markdown.slice(startIndex, endIndex).trim();
-              const withoutHeading = section.replace(/^## \[[^\]]+\] - .+\n+/, '').trim();
-              const detailsIndex = withoutHeading.indexOf('<details>');
-              return (detailsIndex >= 0 ? withoutHeading.slice(0, detailsIndex) : withoutHeading).trim();
-            }
-
-            let changelogSection = null;
-            try {
-              const changelogText = fs.readFileSync('CHANGELOG.md', 'utf8');
-              changelogSection = extractVersionSection(changelogText, version);
-              if (!changelogSection) {
-                console.log('No matching changelog section found for version ' + version);
-              }
-            } catch (err) {
-              console.log('Could not read CHANGELOG.md: ' + err.message);
-            }
-
-            const tags = [
-              '- `' + imageName + ':' + version + '` (multi-arch)'
-            ];
-            if (!isPrerelease) {
-              tags.push('- `' + imageName + ':latest` (multi-arch)');
-            }
-
-            const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const trivyAmd64 = parseTrivyStatus('amd64');
-            const trivyArm64 = parseTrivyStatus('arm64');
-
-            const body = [
-              '## CaddyBuddy ' + version,
-              '',
-              '**Docker Image:** `docker pull ' + imageName + ':' + version + '`',
-              '',
-              '### Available Tags',
-              ...tags,
-              '',
-              '### Security Scan Results',
-              '',
-              '| Architecture | Status | Findings |',
-              '|---|---|---|',
-              '| amd64 | ' + trivyAmd64 + ' | [trivy-findings-amd64](' + runUrl + '#artifacts) |',
-              '| arm64 | ' + trivyArm64 + ' | [trivy-findings-arm64](' + runUrl + '#artifacts) |',
-              '| run | workflow details | [Actions Run](' + runUrl + ') |',
-              '',
-              '> Scanned with [Trivy](https://trivy.dev/) for HIGH and CRITICAL severity vulnerabilities (unfixed CVEs ignored).',
-              '',
-              '### Changelog',
-              changelogSection || '_No matching CHANGELOG entry found for this version._',
-              '',
-              '**Source:** [CaddyBuddy Repository](https://github.com/' + context.repo.owner + '/' + context.repo.repo + ')'
-            ].join('\n');
-
-            try {
-              await github.rest.repos.createRelease({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag_name: 'v' + version,
-                name: 'CaddyBuddy ' + version,
-                body: body,
-                draft: false,
-                prerelease: isPrerelease
-              });
-              console.log('Created release v' + version);
-            } catch (e) {
-              if (e.status === 422) {
-                console.log('Release v' + version + ' already exists, updating...');
-                const { data: release } = await github.rest.repos.getReleaseByTag({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  tag: 'v' + version
-                });
-                await github.rest.repos.updateRelease({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  release_id: release.id,
-                  tag_name: 'v' + version,
-                  name: 'CaddyBuddy ' + version,
-                  body: body,
-                  draft: false,
-                  prerelease: isPrerelease
-                });
-                console.log('Updated release v' + version);
-              } else {
-                throw e;
-              }
-            }
+      # A digest that any tag still reaches is never deleted; a 404 counts as gone.
+      - name: Delete replaced objects
+        if: steps.snapshot.outcome == 'success'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 tools/prune_replaced.py prune snapshot/registry-before.json

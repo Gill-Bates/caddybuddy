@@ -134,6 +134,19 @@ def test_docker_supervisor_rejects_relative_caddyfile_path():
     with pytest.raises(ValueError, match="absolute Caddyfile path"):
         DockerSupervisor("caddy", 5.0, "relative/Caddyfile")
 
+def test_supervisors_reject_trailing_newline_in_names():
+    with pytest.raises(ValueError, match="Invalid systemd unit name"):
+        SystemdSupervisor("caddy\n", 5.0)
+    with pytest.raises(ValueError, match="Invalid docker container name"):
+        DockerSupervisor("caddy\n", 5.0, "/app/Caddyfile")
+
+
+@pytest.mark.parametrize("unit", ["-x", "--user", "-H.service", "@caddy"])
+def test_systemd_supervisor_rejects_option_shaped_unit(unit):
+    with pytest.raises(ValueError, match="Invalid systemd unit name"):
+        SystemdSupervisor(unit, 5.0)
+
+
 @pytest.mark.anyio
 async def test_script_supervisor_validation(tmp_path):
     from types import SimpleNamespace

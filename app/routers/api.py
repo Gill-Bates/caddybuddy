@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import require_admin_api_user, require_api_user
@@ -98,8 +98,7 @@ async def build_info() -> BuildInfoResponse:
     return BuildInfoResponse(**get_build_info())
 
 
-@router.get("/caddy/status", response_model=CaddyStatusResponse)
-@limiter.limit("30/minute")
+@router.get("/caddy/status", response_model=CaddyStatusResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def caddy_status(
     request: Request,
     _current_user: User = Depends(require_api_user),
@@ -116,14 +115,11 @@ async def caddy_status(
     )
 
 
-@router.get("/dashboard/metrics", response_model=DashboardMetricsResponse)
-@limiter.limit("10/minute")
+@router.get("/dashboard/metrics", response_model=DashboardMetricsResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def dashboard_metrics(
-    request: Request,
     _current_user: User = Depends(require_api_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> DashboardMetricsResponse:
-    del request
     metrics = await get_dashboard_metrics(session)
     return DashboardMetricsResponse(
         domain_count=metrics.domain_count,
@@ -137,16 +133,13 @@ async def dashboard_metrics(
     )
 
 
-@router.get("/dashboard/ssllabs-history", response_model=SslLabsRankHistoryResponse)
-@limiter.limit("30/minute")
+@router.get("/dashboard/ssllabs-history", response_model=SslLabsRankHistoryResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def dashboard_ssllabs_history(
-    request: Request,
     range_key: str | None = None,
     _current_user: User = Depends(require_api_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> SslLabsRankHistoryResponse:
     """Return the per-host weekly SSL Labs rank timeseries for the dashboard chart."""
-    del request
     history = await build_rank_history(session, range_key=range_key)
     return SslLabsRankHistoryResponse(
         range_key=history.range_key,
@@ -188,10 +181,8 @@ async def _event_stream(events: AsyncIterator[ResourceEvent]) -> AsyncIterator[s
                 await aclose()
 
 
-@router.get("/events", response_class=StreamingResponse)
-@limiter.limit("20/minute")
+@router.get("/events", response_class=StreamingResponse, dependencies=[Depends(rate_limit('20/minute'))])
 async def subscribe_events(
-    request: Request,
     _current_user: User = Depends(require_api_user),
 ) -> StreamingResponse:
     """
@@ -201,7 +192,6 @@ async def subscribe_events(
     sites or other resources change.
     """
     try:
-        del request
         events = event_bus.subscribe()
     except SubscriberLimitReachedError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
@@ -233,14 +223,11 @@ class SslLabsRegisterResponse(BaseModel):
     masked_email: str | None = None
 
 
-@router.get("/ssllabs/registration-status", response_model=SslLabsRegistrationStatusResponse)
-@limiter.limit("30/minute")
+@router.get("/ssllabs/registration-status", response_model=SslLabsRegistrationStatusResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def ssllabs_registration_status(
-    request: Request,
     _current_user: User = Depends(require_admin_api_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> SslLabsRegistrationStatusResponse:
-    del request
     """Check the SSL Labs email registration status."""
     settings = get_settings()
     email = await get_ssllabs_email(session)
@@ -257,22 +244,18 @@ async def ssllabs_registration_status(
             email,
             api_base_url=settings.ssllabs_api_base_url,
         )
-        return SslLabsRegistrationStatusResponse(
-            masked_email=mask_email(email),
-            is_registered=is_registered,
-            message=_registration_status_message(is_registered),
-        )
     except Exception:
         logger.exception("Could not check SSL Labs registration status")
-        return SslLabsRegistrationStatusResponse(
-            masked_email=mask_email(email),
-            is_registered=None,
-            message="Could not check SSL Labs registration status.",
-        )
+        is_registered = None
+
+    return SslLabsRegistrationStatusResponse(
+        masked_email=mask_email(email),
+        is_registered=is_registered,
+        message=_registration_status_message(is_registered),
+    )
 
 
-@router.post("/ssllabs/register", response_model=SslLabsRegisterResponse)
-@limiter.limit("3/hour")
+@router.post("/ssllabs/register", response_model=SslLabsRegisterResponse, dependencies=[Depends(rate_limit('3/hour'))])
 async def ssllabs_register(
     request: Request,
     _current_user: User = Depends(require_admin_api_user),
@@ -289,12 +272,11 @@ async def ssllabs_register(
             detail="No SSL Labs email configured.",
         )
 
-    # First check if already registered
     try:
         is_registered = await check_email_registration_status(
             email,
             api_base_url=settings.ssllabs_api_base_url,
-            use_cache=False,  # Force fresh check
+            use_cache=False,
         )
         if is_registered is True:
             return SslLabsRegisterResponse(
@@ -309,7 +291,6 @@ async def ssllabs_register(
             detail="Could not verify SSL Labs registration status. Please try again later.",
         ) from exc
 
-    # Try to register
     try:
         success = await register_email_with_ssllabs(
             email,
@@ -328,15 +309,13 @@ async def ssllabs_register(
             message="Successfully registered with SSL Labs.",
             masked_email=mask_email(email),
         )
-    else:
-        raise HTTPException(
-            status_code=502,
-            detail="Failed to register with SSL Labs. Please try again later.",
-        )
+    raise HTTPException(
+        status_code=502,
+        detail="Failed to register with SSL Labs. Please try again later.",
+    )
 
 
-@router.post("/ssllabs/refresh-status", response_model=SslLabsRegistrationStatusResponse)
-@limiter.limit("10/minute")
+@router.post("/ssllabs/refresh-status", response_model=SslLabsRegistrationStatusResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def ssllabs_refresh_status(
     request: Request,
     _current_user: User = Depends(require_admin_api_user),
@@ -354,7 +333,6 @@ async def ssllabs_refresh_status(
             message="No SSL Labs email configured.",
         )
 
-    # Clear cache and check fresh
     clear_registration_status_cache(email)
     try:
         is_registered = await check_email_registration_status(

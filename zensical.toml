@@ -1,0 +1,129 @@
+[project]
+site_name = "CaddyBuddy Documentation"
+site_description = "Your friendly control center for running Caddy"
+site_author = "Gill-Bates"
+site_url = "https://gill-bates.github.io/caddybuddy/"
+
+repo_name = "Gill-Bates/caddybuddy"
+repo_url = "https://github.com/Gill-Bates/caddybuddy"
+edit_uri = "edit/main/docs/"
+
+docs_dir = "docs"
+site_dir = "site"
+use_directory_urls = true
+
+# Contributor guidance inside docs/ must not be published
+exclude_docs = """
+AGENTS.md
+"""
+
+extra_css = ["stylesheets/extra.css"]
+copyright = "Copyright &copy; 2026 Gill-Bates | MPL-2.0"
+
+nav = [
+  { "Home" = "index.md" },
+  { "Getting Started" = [
+    { "Quick Start" = "getting-started/quick-start.md" },
+    { "Installation" = "getting-started/installation.md" },
+    { "First Run" = "getting-started/first-run.md" },
+  ] },
+  { "Features" = [
+    { "Dashboard" = "features/dashboard.md" },
+    { "Sites" = "features/sites.md" },
+    { "Caddyfile Editor" = "features/caddyfile.md" },
+    { "SSL Labs" = "features/ssl-labs.md" },
+    { "Settings" = "features/settings.md" },
+    { "About" = "features/about.md" },
+  ] },
+  { "Configuration" = [
+    { "Environment Variables" = "configuration/environment.md" },
+    { "Caddy Runtime" = "configuration/caddy-runtime.md" },
+  ] },
+  { "Operations" = [
+    { "Security" = "operations/security.md" },
+    { "Health Checks" = "operations/health-checks.md" },
+    { "API Reference" = "operations/api-reference.md" },
+    { "Troubleshooting" = "troubleshooting.md" },
+  ] },
+  { "Changelog" = "changelog.md" },
+  { "License" = "license.md" },
+]
+
+[project.validation]
+invalid_links = true
+invalid_link_anchors = true
+
+[project.theme]
+variant = "classic"
+language = "en"
+favicon = "assets/favicon.svg"
+logo = "assets/favicon.svg"
+font = false
+features = [
+  "navigation.instant",
+  "navigation.tracking",
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.expand",
+  "navigation.top",
+  "navigation.footer",
+  "search.suggest",
+  "search.highlight",
+  "content.code.copy",
+  "content.tabs.link",
+]
+icon.repo = "fontawesome/brands/github"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "caddybuddy"
+primary = "teal"
+accent = "amber"
+toggle.icon = "material/brightness-7"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "caddybuddy-dark"
+primary = "teal"
+accent = "amber"
+toggle.icon = "material/brightness-4"
+toggle.name = "Switch to light mode"
+
+[project.plugins.minify]
+minify_html = true
+
+# changelog.md and license.md are copied at build time and have no Git history
+[project.plugins.git-revision-date-localized]
+enable_creation_date = true
+fallback_to_build_date = true
+strict = false
+type = "timeago"
+
+[project.extra]
+homepage = "https://gill-bates.github.io/caddybuddy/"
+generator = false
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/Gill-Bates/caddybuddy"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/docker"
+link = "https://hub.docker.com/r/giiibates/caddybuddy"
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+toc.permalink = true
+toc.toc_depth = 3
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.superfences = {}
+pymdownx.tabbed.alternate_style = true

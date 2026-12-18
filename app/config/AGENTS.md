@@ -10,7 +10,7 @@ Application configuration: environment-driven settings, the shared rate limiter 
 | File | Description |
 |------|-------------|
 | `settings.py` | Main `pydantic-settings` model — env var parsing, validation (paths, timezone, URLs), and the cached `get_settings()` accessor. |
-| `limiter.py` | Shared `slowapi.Limiter` instance (keyed by remote address). Created `enabled=True` by default; the enabled flag is updated at runtime from DB-stored settings (see `app/services/runtime_settings.py`). |
+| `limiter.py` | Per-route sliding-window limiter keyed by the Uvicorn-resolved client address. The shared enabled flag is updated at runtime from DB-stored settings (see `app/services/runtime_settings.py`). |
 | `logging.py` | Customizes uvicorn's `LOGGING_CONFIG` (access/default formatters) for consistent structured log output. |
 | `__init__.py` | Package marker. |
 
@@ -32,6 +32,6 @@ Application configuration: environment-driven settings, the shared rate limiter 
 - Consumed by nearly every other `app/` subpackage (routers, services, database, middleware) for configuration values.
 
 ### External
-- `pydantic`, `pydantic-settings`, `slowapi`, `uvicorn`.
+- `pydantic`, `pydantic-settings`, `uvicorn`.
 
 <!-- MANUAL: -->

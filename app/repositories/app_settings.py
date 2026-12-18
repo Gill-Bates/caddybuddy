@@ -14,10 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.settings import DEFAULT_CADDY_ADMIN_URL, DEFAULT_CADDYFILE_PATH
 from app.models.entities import AppSetting
 
-# Defaults used when no database entry exists
 DEFAULTS: dict[str, str] = {
     "caddy_api_url": DEFAULT_CADDY_ADMIN_URL,
     "caddyfile_path": str(DEFAULT_CADDYFILE_PATH),
+    "maintenance_page_html": (
+        "<h1>This Service is currently not available</h1>"
+        "<p>Please try again later.</p>"
+    ),
     "rate_limit_enabled": "true",
     "ssllabs_email": "",
     "ssllabs_history_retention_days": "0",
@@ -67,8 +70,7 @@ class AppSettingsRepository:
         result = await session.execute(
             select(AppSetting).where(AppSetting.key == normalized_key)
         )
-        setting = result.scalar_one()
-        return setting
+        return result.scalar_one()
 
     async def delete(self, session: AsyncSession, key: str) -> bool:
         """Delete a setting, reverting to default. Returns True if existed."""

@@ -15,6 +15,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.utils.parsing import SIMPLE_EMAIL_PATTERN
+
 LogLevelName = Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
 
 _INSECURE_SECRET_VALUES = frozenset(
@@ -36,7 +38,6 @@ _INSECURE_ADMIN_PASSWORD_VALUES = frozenset(
 )
 _MIN_SECRET_LENGTH = 32
 _MIN_ADMIN_PASSWORD_LENGTH = 8
-_SIMPLE_EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 _SESSION_COOKIE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 _PASSKEY_RP_ID_PATTERN = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -145,13 +146,13 @@ class Settings(BaseSettings):
         ),
     )
     session_cookie_name: str = "caddybuddy_session"
-    session_max_age_seconds: int = Field(default=60 * 60 * 24, ge=1)  # Cookie lifetime (24h)
-    session_inactivity_timeout_seconds: int = Field(default=60 * 60, ge=1)  # 60 min inactivity timeout
-    session_absolute_timeout_seconds: int = Field(default=60 * 60 * 24, ge=1)  # 24h absolute lifetime
+    session_max_age_seconds: int = Field(default=60 * 60 * 24, ge=1)
+    # Inactivity counts from the last request, the absolute timeout from login.
+    session_inactivity_timeout_seconds: int = Field(default=60 * 60, ge=1)
+    session_absolute_timeout_seconds: int = Field(default=60 * 60 * 24, ge=1)
     default_admin_username: str = Field(default="admin", min_length=1)
     default_admin_email: str = Field(default="admin@example.com")
 
-    # Single Caddy server configuration
     caddy_control_mode: Literal["disabled", "systemd", "docker", "script"] = Field(
         default="disabled",
         validation_alias=AliasChoices("CB_CADDY_CONTROL_MODE", "caddy_control_mode"),
@@ -345,7 +346,7 @@ class Settings(BaseSettings):
         normalized = value.strip()
         if not normalized:
             raise ValueError("Default admin email must not be empty.")
-        if not re.fullmatch(_SIMPLE_EMAIL_PATTERN, normalized):
+        if not re.fullmatch(SIMPLE_EMAIL_PATTERN, normalized):
             raise ValueError("Default admin email must be a valid email address.")
         return normalized
 
@@ -440,7 +441,8 @@ class Settings(BaseSettings):
             raise ValueError(f"{info.field_name} must use http or https.")
         if parsed.username or parsed.password:
             raise ValueError(f"{info.field_name} must not include username or password.")
-        if not parsed.hostname:
+        host = parsed.hostname
+        if not host:
             raise ValueError(f"{info.field_name} must include a host.")
         if parsed.path not in {"", "/"}:
             raise ValueError(f"{info.field_name} must not include a path.")
@@ -452,9 +454,6 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError(f"{info.field_name} has an invalid port.") from exc
 
-        host = parsed.hostname
-        if host is None:
-            raise ValueError(f"{info.field_name} must include a host.")
         if ":" in host:
             host = f"[{host}]"
         netloc = f"{host}:{port}" if port is not None else host
@@ -475,7 +474,8 @@ class Settings(BaseSettings):
             raise ValueError("ssllabs_api_base_url must use http or https.")
         if parsed.username or parsed.password:
             raise ValueError("ssllabs_api_base_url must not include username or password.")
-        if not parsed.hostname:
+        host = parsed.hostname
+        if not host:
             raise ValueError("ssllabs_api_base_url must include a host.")
         if parsed.query or parsed.fragment:
             raise ValueError("ssllabs_api_base_url must not include query or fragment.")
@@ -485,9 +485,6 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("ssllabs_api_base_url has an invalid port.") from exc
 
-        host = parsed.hostname
-        if host is None:
-            raise ValueError("ssllabs_api_base_url must include a host.")
         normalized_host = host.lower()
         if parsed.scheme == "http" and normalized_host not in _LOOPBACK_HOSTS:
             raise ValueError("ssllabs_api_base_url must use https unless it targets localhost.")
@@ -505,8 +502,6 @@ class Settings(BaseSettings):
             return value
 
         normalized = "/" + value.strip().strip("/")
-        if not normalized:
-            raise ValueError("Caddy admin API path must not be empty.")
         if "?" in normalized or "#" in normalized:
             raise ValueError("Caddy admin API path must not contain query or fragment.")
         if normalized != "/load":

@@ -33,13 +33,14 @@ from app.schemas.ssllabs import (
 )
 from app.utils.caddyfile import normalize_caddy_directives
 from app.utils.domains import normalize_domain_list
+from app.utils.parsing import SIMPLE_EMAIL_PATTERN
 from app.utils.ssllabs import (
     normalize_ssllabs_schedule_frequency,
     validate_ssllabs_host,
 )
 
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$", re.ASCII)
-_SIMPLE_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", re.ASCII)
+_SIMPLE_EMAIL_RE = re.compile(SIMPLE_EMAIL_PATTERN, re.ASCII)
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,48}[A-Za-z0-9])?$", re.ASCII)
 _SSLLABS_GRADE_RE = re.compile(r"^(?:A\+|A-|[A-F]|T|M|Mixed)$", re.ASCII)
 _SYNC_EVENT_STATUSES = (
@@ -61,10 +62,6 @@ PASSKEY_CEREMONIES = ("registration", "authentication")
 
 def _sql_string_list(values: tuple[str, ...]) -> str:
     return ", ".join(f"'{value}'" for value in values)
-
-
-def _normalize_domain_name(value: str) -> str:
-    return normalize_domain_list(value)
 
 
 def _normalize_site_name(value: str) -> str:
@@ -147,12 +144,20 @@ def _normalize_upstream_url(value: str) -> str:
         raise ValueError("upstream_url cannot be empty")
     if "\n" in normalized or "\r" in normalized:
         raise ValueError("upstream_url must not contain newlines")
+    if _CONTROL_CHARACTERS_RE.search(normalized):
+        raise ValueError("upstream_url must not contain control characters")
 
     parsed = urlsplit(normalized)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("upstream_url must use http or https")
     if not parsed.hostname:
         raise ValueError("upstream_url must include a host")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("upstream_url must not include credentials")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("upstream_url has an invalid port") from None
     if parsed.query or parsed.fragment:
         raise ValueError("upstream_url must not include query or fragment")
     if parsed.path not in {"", "/"}:
@@ -190,15 +195,6 @@ def _normalize_ssllabs_grade(value: str | None) -> str | None:
     if _SSLLABS_GRADE_RE.fullmatch(normalized) is None:
         raise ValueError("invalid ssllabs grade")
     return normalized
-
-
-def _normalize_ssllabs_schedule_frequency(value: str | None) -> str | None:
-    if value is None:
-        return None
-    normalized = value.strip().lower()
-    if not normalized:
-        return None
-    return normalize_ssllabs_schedule_frequency(normalized)
 
 
 class User(TimestampMixin, Base):
@@ -371,7 +367,7 @@ class CaddySyncEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('synced', 'sync_failed', 'validation_failed', 'no_change', 'onboarding_failed')",
+            f"status IN ({_sql_string_list(_SYNC_EVENT_STATUSES)})",
             name="ck_caddy_sync_events_status",
         ),
     )
@@ -413,6 +409,7 @@ class Site(TimestampMixin, Base):
     upstream_url: Mapped[str] = mapped_column(Text, nullable=False)
     caddy_directives: Mapped[str | None] = mapped_column(Text, nullable=True)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    maintenance_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     @validates("site_name")
     def _validate_site_name(self, _key: str, value: str) -> str:
@@ -420,7 +417,7 @@ class Site(TimestampMixin, Base):
 
     @validates("domain")
     def _validate_domain(self, _key: str, value: str) -> str:
-        return _normalize_domain_name(value)
+        return normalize_domain_list(value)
 
     @validates("upstream_url")
     def _validate_upstream_url(self, _key: str, value: str) -> str:
@@ -463,7 +460,7 @@ class SslLabsTarget(TimestampMixin, Base):
 
     @validates("schedule_frequency")
     def _validate_schedule_frequency(self, _key: str, value: str | None) -> str | None:
-        return _normalize_ssllabs_schedule_frequency(value)
+        return normalize_ssllabs_schedule_frequency(value)
 
 
 class SslLabsScan(Base):
@@ -562,6 +559,7 @@ class SslLabsRankHistory(Base):
 _APP_SETTING_KEYS = (
     "caddy_api_url",
     "caddyfile_path",
+    "maintenance_page_html",
     "rate_limit_enabled",
     "ssllabs_email",
     "ssllabs_history_retention_days",

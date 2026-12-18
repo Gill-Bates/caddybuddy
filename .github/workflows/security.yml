@@ -1,0 +1,166 @@
+#
+# .github/workflows/security.yml
+# Purpose: manual, read-only rescan by digest of the newest stable image on Docker Hub: is it
+#   acceptable today, where the docker-build.yml gate judged it at build time.
+# Related: docker-build.yml (release gate and scan policy).
+#
+
+name: Security rescan
+run-name: security-rescan-${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: security-rescan
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Docker Hub repository; the image is public, so no registry login is made.
+  IMAGE_NAME: giiibates/caddybuddy
+  # Must equal the platforms of the docker-build.yml matrix. The index may not lose a
+  # child silently, so the list is explicit.
+  EXPECTED_PLATFORMS: 'linux/amd64 linux/arm64'
+
+jobs:
+  # The newest stable release is the subject: a prerelease follows only the newest stable
+  # one and is not rescanned, and `latest` is a moving tag that a report could not name.
+  resolve:
+    name: Resolve published digests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      index_digest: ${{ steps.resolve.outputs.index_digest }}
+
+    steps:
+      # The tools and the job helper are the only files this job needs.
+      - name: Checkout tools and job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      # Fails when the registry lists no stable release tag.
+      - name: Find the highest stable release tag
+        id: latest
+        run: python3 tools/release_newest.py latest --repo "$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+
+      # Fails when the tag does not resolve or its platforms differ from EXPECTED_PLATFORMS,
+      # so a missing child is a failure and not a shorter scan.
+      - name: Resolve index and platform digests
+        id: resolve
+        env:
+          VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/release_publish.py resolve --image "$IMAGE_NAME" \
+            --version "$VERSION" --platforms "$EXPECTED_PLATFORMS" >> "$GITHUB_OUTPUT"
+
+      - name: Summarize the scan subject
+        env:
+          VERSION: ${{ steps.resolve.outputs.version }}
+          INDEX_DIGEST: ${{ steps.resolve.outputs.index_digest }}
+        run: |
+          set -euo pipefail
+          echo "Rescanning release ${VERSION} (${INDEX_DIGEST})"
+          echo "### Rescan of ${VERSION} (${INDEX_DIGEST})" >> "$GITHUB_STEP_SUMMARY"
+
+  scan:
+    name: Rescan ${{ matrix.arch }} digest
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      # Same policy as the release gate in docker-build.yml: complete report first, the
+      # verdict from tools/trivy_report.py; the platform child is addressed by digest.
+      - name: Trivy vulnerability scan
+        id: trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
+        with:
+          cache: 'true'
+          image-ref: ${{ format('docker.io/{0}@{1}', env.IMAGE_NAME, matrix.digest) }}
+          format: 'json'
+          output: 'trivy-${{ matrix.arch }}.json'
+          # Lists every package, so a clean scan still proves which targets it covered.
+          list-all-pkgs: true
+          # Vulnerabilities only; this workflow does not scan source secrets or misconfiguration.
+          scanners: 'vuln'
+          vuln-type: 'os,library'
+          timeout: '10m'
+
+      # Scanner failure (no valid report, or no OS and Python package results) and blocking
+      # findings both fail; an unreadable report never passes as "0 findings".
+      - name: Evaluate Trivy report
+        if: ${{ !cancelled() && steps.trivy.conclusion != 'skipped' }}
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ matrix.digest }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 tools/trivy_report.py status "trivy-${ARCH}.json" \
+            --expect-class os-pkgs --expect-class lang-pkgs \
+            --ignorefile .trivyignore --fail-on-findings \
+            --summary-title "Trivy (${VERSION}, ${ARCH}, ${DIGEST})" --list 20 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Trivy report (${{ matrix.arch }})
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-rescan-${{ matrix.arch }}
+          path: trivy-${{ matrix.arch }}.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  # One tracking issue per failure, not one per run. Only this job may write issues.
+  report-failure:
+    name: Report failed rescan
+    needs: [resolve, scan]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read  # checkout of the tools
+      issues: write
+
+    steps:
+      - name: Checkout tools and job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/failure_issue.py --title "Security rescan failed"

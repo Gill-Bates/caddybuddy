@@ -17,7 +17,6 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv(
     {
         "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_ADMIN_PASSWORD": "unit-test-password",
     }
 )
 
@@ -29,7 +28,11 @@ from app.services.certificates import (
     CertificateRenewalCapability,
     ParsedCertificate,
 )
-from app.services.renewal import CertificateRenewalService, renewal_file_lock
+from app.services.renewal import (
+    CertificateRenewalService,
+    RenewalLockError,
+    renewal_file_lock,
+)
 
 
 def tearDownModule() -> None:
@@ -45,12 +48,11 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             lock_dir = Path(temp_dir) / "locks"
             scope = "concurrency-test.com"
 
-            # While the first lock is held, acquiring the same scope again must fail.
-            # The managers are entered left to right, so the second acquisition happens
-            # inside both the first lock and the assertRaises block.
+            # A second acquisition of the held scope must fail; the managers enter left to
+            # right, so it happens inside both the first lock and assertRaises.
             with (
                 renewal_file_lock(lock_dir, scope),
-                self.assertRaises(RuntimeError),
+                self.assertRaises(RenewalLockError),
                 renewal_file_lock(lock_dir, scope),
             ):
                 pass
@@ -134,6 +136,38 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             success, _msg = await self.service.execute(site, plan, progress=progress_mock)
             self.assertTrue(success)
             execute_mock.assert_called_once_with(["test.com"], progress_mock)
+
+    async def test_execute_reports_lock_contention_but_propagates_unrelated_runtime_errors(self) -> None:
+        site = Site(domain="test.com", enabled=True)
+        plan = CertificateRenewalCapability(
+            mode="restart_repair",
+            reason="local_artifact_missing",
+            requires_confirmation=False,
+            scope_name="test.com",
+            scope_type="domain",
+            wait_domains=("test.com",),
+        )
+
+        with (
+            patch.object(self.service, "build_plan", new=AsyncMock(return_value=plan)),
+            patch(
+                "app.services.renewal.renewal_file_lock",
+                side_effect=RenewalLockError("Certificate renewal is already running for test.com."),
+            ),
+        ):
+            success, message = await self.service.execute(site, plan)
+        self.assertFalse(success)
+        self.assertEqual(message, "Certificate renewal is already running for test.com.")
+
+        # Any other RuntimeError is an unexpected failure and must reach the caller's
+        # exception handling instead of being shown to the user as a renewal result.
+        with (
+            patch.object(self.service, "build_plan", new=AsyncMock(return_value=plan)),
+            patch.object(self.service, "_execute_restart_repair", new=AsyncMock(side_effect=RuntimeError("internal"))),
+            patch("app.services.renewal.renewal_file_lock"),
+            self.assertRaisesRegex(RuntimeError, "internal"),
+        ):
+            await self.service.execute(site, plan)
 
     async def test_execute_progress_callback_failure_is_non_fatal(self) -> None:
         site = Site(domain="test.com", enabled=True)
@@ -419,8 +453,8 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(success)
         self.assertIn("Admin API", message)
-        fake_client.load_config_force.assert_awaited_once()
-        self.assertTrue(fake_client.load_config_force.await_args.kwargs.get("force_reload"))
+        fake_client.load_config.assert_awaited_once()
+        self.assertTrue(fake_client.load_config.await_args.kwargs.get("force_reload"))
         purge_mock.assert_not_awaited()
         supervisor_mock.assert_not_awaited()
 
@@ -479,3 +513,33 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         verify_mock.assert_awaited_once_with(["mail.example.com"])
         progress.assert_any_await("waiting_for_certificate", {})
         progress.assert_any_await("restarting_caddy", {})
+
+    async def test_artifact_purge_restart_fallback_runs_under_control_timeout(self) -> None:
+        plan = CertificateRenewalCapability(
+            mode="artifact_purge",
+            reason="standard_renewal",
+            requires_confirmation=False,
+            scope_name="shared-cert.example.com",
+            scope_type="domain",
+            wait_domains=("mail.example.com",),
+        )
+        supervisor = SimpleNamespace(
+            status=AsyncMock(return_value=SimpleNamespace(success=True, status="running", error=None)),
+            reload=AsyncMock(return_value=SimpleNamespace(success=True, error=None)),
+            restart=AsyncMock(return_value=SimpleNamespace(success=True, error=None)),
+        )
+        async def _passthrough(awaitable, operation):
+            return await awaitable
+
+        with (
+            patch("app.services.renewal.caddy_service.purge_certificate_artifacts", new=AsyncMock(return_value=2)),
+            patch("app.services.renewal.get_caddy_supervisor", new=AsyncMock(return_value=supervisor)),
+            patch.object(self.service, "_wait_for_local_artifacts", new=AsyncMock(return_value=False)),
+            patch.object(self.service, "_wait_for_caddy_health", new=AsyncMock(return_value=True)),
+            patch.object(self.service, "_verify_renewal_success", new=AsyncMock(return_value=(True, "ok"))),
+            patch.object(self.service, "_with_control_timeout", new=AsyncMock(side_effect=_passthrough)) as timeout_mock,
+        ):
+            await self.service._execute_artifact_purge(["mail.example.com"], plan, AsyncMock())
+
+        operations = [call.args[1] for call in timeout_mock.await_args_list]
+        self.assertEqual(operations.count("Caddy restart"), 1)

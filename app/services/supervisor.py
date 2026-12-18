@@ -76,7 +76,7 @@ class DisabledSupervisor:
 
 class SystemdSupervisor:
     def __init__(self, unit: str, timeout: float):
-        if not re.match(r"^[a-zA-Z0-9_.@-]+\.service$|^[a-zA-Z0-9_.@-]+$", unit):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.@-]*", unit):
             raise ValueError(f"Invalid systemd unit name: {unit}")
         if not unit.endswith(".service"):
             unit = f"{unit}.service"
@@ -153,7 +153,7 @@ class SystemdSupervisor:
 
 class DockerSupervisor:
     def __init__(self, container: str, timeout: float, caddyfile_path: str):
-        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]+$", container):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]+", container):
             raise ValueError(f"Invalid docker container name: {container}")
         if not caddyfile_path:
             raise ValueError("Docker supervisor requires a Caddyfile path.")
@@ -379,9 +379,7 @@ def _validate_script_path(script_path: str) -> Path:
         _validate_secure_path_owner_and_mode(resolved_path, "Script file")
         _validate_secure_parent_dirs(resolved_path.parent, stop_at=allowed_root)
     except OSError as e:
-        if isinstance(e, ValueError):
-            raise
-        raise ValueError(f"Failed to check script file permissions: {e}")
+        raise ValueError(f"Failed to check script file permissions: {e}") from e
 
     return resolved_path
 

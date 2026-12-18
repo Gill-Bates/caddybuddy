@@ -3,10 +3,8 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Dashboard SSL Labs history. The overview chart aggregates the fleet: one stacked bar
-// per week, one segment per grade, plus an "A+ %" overlay line. Domains are never datasets
-// here — they live in the search/drilldown focus chart. A persistent inspector shows the
-// selected week's breakdown without requiring hover.
+// Dashboard SSL Labs history: one stacked grade bar per week plus an "A+ %" line; domains
+// belong to the drilldown focus chart, and an inspector shows the selected week.
 
 (() => {
     "use strict";
@@ -56,10 +54,6 @@
                 continue;
             }
             ranks.add(rank);
-            if (rank === -1) {
-                newMeta[rank] = GRADE_META["-1"];
-                continue;
-            }
             if (!newMeta[rank]) {
                 newMeta[rank] = {
                     label,
@@ -109,8 +103,8 @@
         return url.toString();
     };
 
-    const fetchJson = async (url) => {
-        const options = { credentials: "same-origin", headers: { Accept: "application/json" } };
+    const fetchJson = async (url, signal) => {
+        const options = { credentials: "same-origin", headers: { Accept: "application/json" }, signal };
         const response = typeof App.fetchWithTimeout === "function"
             ? await App.fetchWithTimeout(resolveUrl(url), options, 12000)
             : await fetch(resolveUrl(url), options);
@@ -281,6 +275,9 @@
         const pinnedEl = container.querySelector("#ssllabs-pinned-domains");
         const focusCanvas = container.querySelector("#ssllabs-domain-focus-chart");
         const periodList = container.querySelector("#ssllabs-history-periods");
+        const summaryEl = container.querySelector("#ssllabs-history-summary");
+        const focusSummaryEl = container.querySelector("#ssllabs-domain-focus-summary");
+        const announceEl = container.querySelector("#ssllabs-history-announce");
 
         let chart = null;
         let focusChart = null;
@@ -332,6 +329,14 @@
                 item.append(swatch, text);
                 legendEl.append(item);
             }
+            const rateItem = document.createElement("span");
+            rateItem.className = "ssllabs-grade-legend__item";
+            const rateSwatch = document.createElement("span");
+            rateSwatch.className = "ssllabs-grade-legend__swatch ssllabs-grade-legend__swatch--line";
+            const rateText = document.createElement("span");
+            rateText.textContent = "A+ share (%)";
+            rateItem.append(rateSwatch, rateText);
+            legendEl.append(rateItem);
         };
 
         const renderInspector = (index) => {
@@ -412,10 +417,55 @@
             inspectorEl.replaceChildren(heading, list, summary);
         };
 
-        const selectDate = (index) => {
+        // Hover only repaints the inspector; the live region speaks on an explicit selection.
+        const announceSelection = (index) => {
+            if (!announceEl || index < 0 || index >= stateByPeriod.length) {
+                return;
+            }
+            const hosts = stateByPeriod[index];
+            const aPlus = [...hosts.values()].filter((value) => value.rank === 7).length;
+            announceEl.textContent = `${formatFullPeriod(isoLabels[index])}: ${hosts.size} domains, ${hosts.size - aPlus} not A+.`;
+        };
+
+        const renderSummary = () => {
+            if (!summaryEl) {
+                return;
+            }
+            const last = stateByPeriod.length - 1;
+            if (last < 0) {
+                summaryEl.textContent = "SSL Labs rank history summary is not available yet.";
+                return;
+            }
+            const hosts = stateByPeriod[last];
+            const aPlus = [...hosts.values()].filter((value) => value.rank === 7).length;
+            summaryEl.textContent = `SSL Labs grade history over ${stateByPeriod.length} weeks, `
+                + `${formatFullPeriod(isoLabels[0])} to ${formatFullPeriod(isoLabels[last])}. `
+                + `Latest week: ${hosts.size} domains, ${aPlus} at A+, ${hosts.size - aPlus} not A+.`;
+        };
+
+        const renderFocusSummary = (datasets) => {
+            if (!focusSummaryEl) {
+                return;
+            }
+            const parts = datasets.map((dataset) => {
+                const grades = (dataset._grades || []).filter(Boolean);
+                if (grades.length === 0) {
+                    return `${dataset.label}: no grades`;
+                }
+                return `${dataset.label}: ${grades[0]} at the start, ${grades.at(-1)} in the latest week`;
+            });
+            focusSummaryEl.textContent = parts.length > 0
+                ? `Selected domain grade history. ${parts.join("; ")}.`
+                : "Selected domain SSL Labs grade history is not available yet.";
+        };
+
+        const selectDate = (index, announce = false) => {
             selectedIndex = index;
             renderInspector(index);
             renderPeriodButtons();
+            if (announce) {
+                announceSelection(index);
+            }
         };
 
         const currentNonAPlusHosts = () => {
@@ -499,7 +549,7 @@
                 button.textContent = formatLabel(label);
                 button.setAttribute("aria-pressed", index === selectedIndex ? "true" : "false");
                 button.addEventListener("click", () => {
-                    selectDate(index);
+                    selectDate(index, true);
                     renderProblemDomains();
                 });
                 periodList.append(button);
@@ -572,6 +622,7 @@
             }
             renderPinnedChips();
             if (pinned.size === 0) {
+                renderFocusSummary([]);
                 focusWrap.classList.add("d-none");
                 if (focusChart) {
                     focusChart.destroy();
@@ -583,6 +634,7 @@
             const colors = themeColors();
             const mobile = isMobile();
             const datasets = buildFocusDatasets();
+            renderFocusSummary(datasets);
             if (!focusChart) {
                 focusChart = new window.Chart(focusCanvas, {
                     type: "line",
@@ -658,6 +710,8 @@
             pinned.add(host);
             renderProblemDomains();
             renderFocusChart();
+            // The focus chart opens below the fold; bring it into view without recentering.
+            focusWrap?.scrollIntoView({ block: "nearest" });
         };
 
         const buildChart = () => {
@@ -674,7 +728,7 @@
                     interaction: { mode: "index", axis: "x", intersect: false },
                     onClick: (_event, elements) => {
                         if (elements.length) {
-                            selectDate(elements[0].index);
+                            selectDate(elements[0].index, true);
                             renderProblemDomains();
                         }
                     },
@@ -707,13 +761,22 @@
             });
         };
 
+        let refreshSequence = 0;
+        let refreshController = null;
         const refresh = async () => {
+            // A newer range selection supersedes any request still in flight.
+            const sequence = ++refreshSequence;
+            refreshController?.abort();
+            refreshController = new AbortController();
             setLoading(true);
             const range = rangeSelect?.value || "90d";
             let payload;
             try {
-                payload = await fetchJson(`${baseUrl}?range_key=${encodeURIComponent(range)}`);
+                payload = await fetchJson(`${baseUrl}?range_key=${encodeURIComponent(range)}`, refreshController.signal);
             } catch (error) {
+                if (sequence !== refreshSequence) {
+                    return;
+                }
                 if (!isAbortLikeError(error)) {
                     console.error("Failed to load SSL Labs history:", error);
                 }
@@ -723,6 +786,9 @@
                 return;
             }
 
+            if (sequence !== refreshSequence) {
+                return;
+            }
             applyGradeScale(payload);
             renderLegend();
 
@@ -739,6 +805,7 @@
                 isoLabels = [];
                 selectedIndex = -1;
                 renderInspector(-1);
+                renderSummary();
                 renderProblemDomains();
                 renderDomainOptions();
                 renderPeriodButtons();
@@ -775,6 +842,7 @@
             }
 
             selectDate(isoLabels.length - 1);
+            renderSummary();
             renderProblemDomains();
             renderDomainOptions();
             renderPeriodButtons();

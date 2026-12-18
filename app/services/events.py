@@ -44,6 +44,10 @@ EventAction = Literal[
     "renewing",
     "renewed",
     "renewal_failed",
+    "restarting_caddy",
+    "waiting_for_certificate",
+    "wildcard_scope_required",
+    "renewal_sync_only",
 ]
 
 _MAX_SUBSCRIBER_QUEUE_SIZE = 64
@@ -81,9 +85,8 @@ class ResourceEvent:
 
     def __post_init__(self) -> None:
         try:
-            # Round-trip through JSON so ``details`` becomes a deep snapshot that
-            # always matches the serialized payload; nested objects shared with
-            # the caller can no longer mutate the stored event.
+            # A JSON round-trip makes ``details`` a deep snapshot matching the serialized payload,
+            # so nested objects shared with the caller cannot mutate the stored event.
             normalized_details = json.loads(
                 json.dumps(self.details, ensure_ascii=False, allow_nan=False)
             )
@@ -129,9 +132,8 @@ class _SubscriberStream(AsyncIterator[ResourceEvent]):
             self._bus._activate_subscriber(self)
             self._active = True
 
-        # A cancelled get() is loss-free and must not release the slot: the SSE
-        # heartbeat cancels it via asyncio.wait_for on every idle tick. A real
-        # disconnect releases the stream through aclose() instead.
+        # A cancelled get() is loss-free and keeps the slot: the SSE heartbeat cancels it on every
+        # idle tick, and a real disconnect releases the stream through aclose().
         event = await self._queue.get()
         if event is None:
             self._release()
@@ -287,7 +289,7 @@ async def publish_resource_event(
         resource_type=resource_type,
         action=action,
         resource_id=resource_id,
-        details=dict(details or {}),
+        details=details or {},
     )
     await event_bus.publish(event)
 

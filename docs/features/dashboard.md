@@ -12,7 +12,7 @@ It reports:
 - configured and enabled domain counts;
 - valid, expired, and expiring certificate counts.
 
-The page receives resource updates through a server-sent events stream and refreshes metrics without requiring a full page reload.
+The metrics refresh automatically without reloading the page.
 
 ## SSL Labs rank history
 

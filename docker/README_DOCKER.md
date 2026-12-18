@@ -7,13 +7,13 @@
 	<a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/docker/pulls/giiibates/caddybuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
 	<a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/docker/image-size/giiibates/caddybuddy?logo=docker&logoColor=white" alt="Docker Image Size"></a>
 	<br>
-	<a href="https://github.com/Gill-Bates/caddybuddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
+	<a href="https://github.com/Gill-Bates/caddybuddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 	<img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Platform">
 </p>
 
 CaddyBuddy is a lightweight web UI for managing a single Caddy installation.
 
-It provides a dashboard, site management, a Caddyfile editor, certificate monitoring and renewal, SSL Labs assessments with weekly or monthly scheduling, onboarding, and secure defaults in one compact container image. Authentication combines CSRF protection, invisible anti-bot checks, rate limiting, optional passkey (WebAuthn) sign-in, and optional TOTP two-factor authentication.
+It provides a dashboard, site management with a per-site maintenance mode, a Caddyfile editor, certificate monitoring and renewal, SSL Labs assessments with weekly or monthly scheduling, onboarding, and secure defaults in one compact container image. Authentication combines CSRF protection, invisible anti-bot checks, rate limiting, optional passkey (WebAuthn) sign-in, and optional TOTP two-factor authentication.
 
 ## Screenshots
 
@@ -51,7 +51,7 @@ Generate this secret once and save it securely for future starts. Reuse the same
 Then start CaddyBuddy with the example Compose file from the repository:
 
 ```bash
-CADDYBUDDY_VERSION=latest docker compose -f docker/docker-compose.yml.example up -d
+docker compose -f docker/docker-compose.yaml up -d
 ```
 
 The container expects access to your Caddy Admin API, a persistent data directory,

@@ -7,12 +7,10 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Sequence
-from urllib.parse import unquote
 
 from fastapi import HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData
@@ -21,6 +19,7 @@ from app.dependencies.web import (
     get_session_user,
     push_flash,
     redirect_to,
+    safe_redirect_path,
     validate_csrf_token,
 )
 from app.models.entities import User
@@ -28,7 +27,6 @@ from app.services.caddy_onboarding import get_onboarding_state
 
 logger = logging.getLogger(__name__)
 
-_UNSAFE_NEXT_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 _MAX_FORM_BODY_BYTES = 2 * 1024 * 1024
 _CHECKBOX_TRUE_VALUES = frozenset({"1", "true", "on", "yes"})
 
@@ -61,6 +59,30 @@ async def require_admin(request: Request, session: AsyncSession) -> User | None:
     return current_user
 
 
+async def admin_or_denial(
+    request: Request,
+    session: AsyncSession,
+    *,
+    json_response: bool = False,
+) -> User | Response:
+    """Return the admin user, or the response that denies access.
+
+    Anonymous visitors get 401 (JSON) or a redirect to /login; signed-in non-admins
+    get 403 (JSON) or a redirect to / with a flash.
+    """
+    current_user = await require_user(request, session)
+    if current_user is None:
+        if json_response:
+            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
+        return redirect_to("/login")
+    if current_user.role != "admin":
+        if json_response:
+            return JSONResponse({"success": False, "message": "Administrator access is required."}, status_code=403)
+        push_flash(request, "danger", "Administrator access is required.")
+        return redirect_to("/")
+    return current_user
+
+
 async def validated_csrf_form(request: Request) -> FormData:
     """Parse form data and validate CSRF token."""
     content_length = request.headers.get("content-length")
@@ -69,6 +91,8 @@ async def validated_csrf_form(request: Request) -> FormData:
             parsed_length = int(content_length)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Invalid form body length.") from exc
+        if parsed_length < 0:
+            raise HTTPException(status_code=400, detail="Invalid form body length.")
         if parsed_length > _MAX_FORM_BODY_BYTES:
             raise HTTPException(status_code=413, detail="Form body too large.")
     form = await request.form()
@@ -78,19 +102,7 @@ async def validated_csrf_form(request: Request) -> FormData:
 
 def safe_next(next_path: str | None) -> str:
     """Sanitize the 'next' redirect path to prevent open redirects."""
-    decoded_path = unquote(next_path) if next_path else None
-    if (
-        not next_path
-        or not next_path.startswith("/")
-        or next_path.startswith(("//", "/\\"))
-        or decoded_path is None
-        or not decoded_path.startswith("/")
-        or decoded_path.startswith(("//", "/\\"))
-        or _UNSAFE_NEXT_PATH_RE.search(next_path) is not None
-        or _UNSAFE_NEXT_PATH_RE.search(decoded_path) is not None
-    ):
-        return "/"
-    return next_path
+    return safe_redirect_path(next_path, fallback="/")
 
 
 def parse_int(value: object, *, default: int | None = None) -> int | None:

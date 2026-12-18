@@ -906,11 +906,8 @@ function isLoginRateLimitMessage(value) {
     return message.includes('too many') || message.includes('rate limit') || message.includes('locked');
 }
 
-// Runs inside the page context via page.evaluate; must not reference Node
-// built-ins or outer-scope bindings. Selector/pattern lists are passed in as
-// arguments (sourced from LOGIN_FAILURE_ALERT_SELECTORS /
-// LOGIN_FAILURE_TEXT_PATTERN_SOURCES in lib/constants.mjs) so the Node-side
-// extractLoginFailureTextFromText() below cannot drift from this probe.
+// Runs in the page context, so no Node built-ins or outer bindings; the lists come in as
+// arguments from lib/constants.mjs so extractLoginFailureTextFromText() cannot drift.
 function loginFailureProbeScript({ selectors, patternSources }) {
     const normalizeText = (value) => String(value || '').replace(/\s+/g, ' ').trim();
     const isVisible = (element) => {
@@ -1232,10 +1229,8 @@ async function auditLoginFailureView(page, view) {
             await page.locator('#password').fill(invalidPassword);
             await waitForLoginCaptchaMinAge(page, loginFormRenderedAt);
 
-            // _render_login_failure (app/routers/ui/auth.py) re-renders login.html
-            // inline with the failure status; it never redirects. A second waiter
-            // for a follow-up GET document response therefore never resolves and
-            // used to stall this flow for the full 30s timeout on every run.
+            // _render_login_failure (app/routers/ui/auth.py) re-renders inline without a
+            // redirect, so no second waiter for a follow-up document response is needed.
             const [loginResponse] = await Promise.all([
                 page.waitForResponse((response) => {
                     try {
@@ -1799,11 +1794,8 @@ async function main() {
     await assertBaseUrlReachable();
     await prepareOutputDirs();
 
-    // setGlobalRateLimitEnabled(settingsBrowserType, false) below leaves the
-    // target instance's rate limiting disabled until the matching restore
-    // runs. A SIGINT/SIGTERM (Ctrl+C, CI job cancellation/timeout) would skip
-    // straight past the `finally` block further down, so register a signal
-    // teardown that performs the same restore before the process exits.
+    // Rate limiting stays disabled until the restore runs, and SIGINT/SIGTERM skips the
+    // `finally` below, so a signal teardown performs the same restore before exit.
     let restoreDone = false;
     const restoreRateLimitOnSignal = async (signal, exitCode) => {
         if (restoreDone || originalRateLimitEnabled === null) {

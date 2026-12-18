@@ -40,7 +40,7 @@
         </div>
     </div>
 
-    {% if runtime_status is defined and runtime_status.error %}
+    {% if runtime_status.error %}
     <div class="alert alert-warning border-0 shadow-sm mb-4" role="alert">
         <strong>Caddy runtime needs attention.</strong>
         {{ runtime_status.error }}
@@ -126,7 +126,7 @@
         </div>
         <div class="card-body">
             <div class="ssllabs-history-toolbar">
-                <div id="ssllabs-grade-legend" class="ssllabs-grade-legend" aria-label="SSL Labs grade legend"></div>
+                <div id="ssllabs-grade-legend" class="ssllabs-grade-legend"></div>
                 <label class="ssllabs-domain-search mb-0">
                     <span class="visually-hidden">Search domain</span>
                     <input id="ssllabs-domain-search" class="form-control form-control-sm" type="search"
@@ -151,11 +151,13 @@
                         </svg>
                         <span class="ssllabs-history-empty__text">No SSL Labs scan history yet.</span>
                     </div>
-                    <div id="ssllabs-history-periods" class="ssllabs-history-periods visually-hidden-focusable"
-                        aria-label="Select SSL Labs history week"></div>
                 </div>
-                <aside id="ssllabs-history-inspector" class="ssllabs-history-inspector" aria-live="polite"></aside>
+                <aside id="ssllabs-history-inspector" class="ssllabs-history-inspector"
+                    aria-label="Selected week details"></aside>
             </div>
+            <p id="ssllabs-history-announce" class="visually-hidden" role="status"></p>
+            <div id="ssllabs-history-periods" class="ssllabs-history-periods visually-hidden-focusable"
+                role="group" aria-label="Select SSL Labs history week"></div>
 
             <div id="ssllabs-problem-domains" class="ssllabs-problem-domains"></div>
 

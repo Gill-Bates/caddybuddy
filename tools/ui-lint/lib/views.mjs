@@ -7,9 +7,8 @@ import { THEMES } from './constants.mjs';
 
 
 const ALL_VIEW_DEVICES = ['desktop', 'large-desktop', 'tablet', 'mobile'];
-// Acceptance contexts for the shared tables: 1200-1599px laptops (where the
-// Sites list sits beside the form), 375px and 320px phones, and 200% browser
-// zoom. Only the table pages pay for these extra contexts.
+// Table acceptance contexts: 1200-1599px laptops (Sites list beside the form), 375px and
+// 320px phones and 200% zoom; only the table pages pay for them.
 export const TABLE_VIEW_EXTRA_DEVICES = ['laptop', 'mobile-se', 'mobile-small', 'zoom-200'];
 const LOGIN_FAILURE_DEVICES = ['desktop', 'mobile'];
 // Two-factor pages need account state (a pending challenge or enrollment), so
@@ -55,7 +54,9 @@ export const VIEW_DEFS = [
     { name: 'caddyfile', url: '/caddyfile', scope: 'caddyfile' },
     { name: 'sites', url: '/sites', scope: 'sites', extraDevices: TABLE_VIEW_EXTRA_DEVICES },
     { name: 'ssllabs', url: '/ssl-labs', scope: 'ssllabs', extraDevices: TABLE_VIEW_EXTRA_DEVICES },
-    { name: 'settings', url: '/settings', scope: 'settings' },
+    // General shows its two cards side by side from 1200px; the laptop context
+    // covers the narrowest two-column width.
+    { name: 'settings', url: '/settings', scope: 'settings', extraDevices: ['laptop'] },
     { name: 'settings-security', url: '/settings', scope: 'settings', tab: '#settingsSecurityTab' },
     { name: 'settings-passkey', url: '/settings', scope: 'settings', tab: '#settingsPasskeyTab' },
     { name: 'settings-ssllabs', url: '/settings', scope: 'settings', tab: '#settingsSslLabsTab' },
@@ -73,6 +74,15 @@ export const VIEW_DEFS = [
     },
     // The site form only moves into its modal below 768px.
     { name: 'sites-form-modal', url: '/sites', scope: 'sites', modal: '#site-form-modal', devices: ['mobile', 'mobile-small'] },
+    // Opened via bootstrap.Modal, so the iframe stays empty (filling it needs the Preview
+    // form submission); this still covers the modal chrome and its accessibility.
+    {
+        name: 'settings-maintenance-preview-modal',
+        url: '/settings',
+        scope: 'settings',
+        modal: '#maintenancePagePreviewModal',
+        devices: MODAL_VIEW_DEVICES,
+    },
 ];
 
 /**

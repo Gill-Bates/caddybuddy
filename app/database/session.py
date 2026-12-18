@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool, StaticPool
 
 from app.config.settings import Settings, get_settings
-from app.models import entities as _entities  # noqa: F401
+from app.models import entities as _entities  # noqa: F401 -- registers the models on Base.metadata
 from app.models.base import Base
 from app.models.entities import _APP_SETTING_KEYS, _sql_string_list
 from app.schemas.ssllabs import SSLLABS_SCHEDULE_FREQUENCIES
@@ -134,14 +134,9 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 def _resolve_sqlite_database_path(settings: Settings) -> Path | None:
     """Resolve the configured SQLite database file path if the URL is file-based."""
     database_url = _resolve_database_url(settings)
-    if database_url.get_backend_name() != "sqlite":
+    if database_url.get_backend_name() != "sqlite" or _is_sqlite_memory_url(database_url):
         return None
-
-    database = database_url.database
-    if database in {None, "", ":memory:"}:
-        return None
-
-    return Path(database)
+    return Path(database_url.database)
 
 
 def _read_existing_table_names(sync_connection) -> set[str]:
@@ -319,6 +314,12 @@ def _apply_known_schema_migrations(
             "ALTER TABLE caddy_sites ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"
         )
         migrated = True
+    if site_columns is not None and "maintenance_mode" not in site_columns:
+        logger.debug("Applying known SQLite schema migration: caddy_sites.maintenance_mode")
+        sync_connection.exec_driver_sql(
+            "ALTER TABLE caddy_sites ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0"
+        )
+        migrated = True
     if site_columns is not None and "site_name" not in site_columns:
         logger.debug("Applying known SQLite schema migration: caddy_sites.site_name")
         sync_connection.exec_driver_sql(
@@ -342,7 +343,6 @@ def _apply_known_schema_migrations(
         ) or migrated
 
     if existing_columns.get("ssllabs_targets") is not None:
-        # Keep only supported persisted scheduler frequencies.
         migrated = _execute_sqlite_repair(
             sync_connection,
             "UPDATE ssllabs_targets SET schedule_frequency = NULL "
@@ -582,7 +582,7 @@ async def init_database() -> None:
         await _execute_database_init(database_path=None)
         return
 
-    _ensure_sqlite_database_directory(database_path)
+    await asyncio.to_thread(_ensure_sqlite_database_directory, database_path)
     lock_path = _sqlite_init_lock_path(database_path)
     logger.debug("Acquiring SQLite init lock: %s", lock_path)
     with lock_path.open("a+b") as lock_file:

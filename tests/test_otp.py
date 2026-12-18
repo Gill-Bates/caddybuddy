@@ -6,9 +6,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import unittest
 
 from app.utils.otp import (
@@ -19,13 +16,7 @@ from app.utils.otp import (
     serialize_recovery_codes,
     verify_totp,
 )
-
-
-def _totp_code(secret: str, counter: int) -> str:
-    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
-    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
-    offset = digest[-1] & 0x0F
-    return str((int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF) % 1_000_000).zfill(6)
+from tests.totp_oracle import totp_code
 
 
 class OtpUtilityTests(unittest.TestCase):
@@ -33,13 +24,13 @@ class OtpUtilityTests(unittest.TestCase):
         secret = generate_totp_secret()
         counter = 1_234_567
 
-        self.assertEqual(verify_totp(secret, _totp_code(secret, counter), now=counter * 30), counter)
+        self.assertEqual(verify_totp(secret, totp_code(secret, counter), now=counter * 30), counter)
 
     def test_totp_rejects_adjacent_time_step(self) -> None:
         secret = generate_totp_secret()
         counter = 1_234_567
 
-        self.assertIsNone(verify_totp(secret, _totp_code(secret, counter - 1), now=counter * 30))
+        self.assertIsNone(verify_totp(secret, totp_code(secret, counter - 1), now=counter * 30))
 
     def test_provisioning_qr_is_a_png_data_url(self) -> None:
         qr_data_url = provisioning_qr_data_url("otpauth://totp/CaddyBuddy:admin?secret=ABC&issuer=CaddyBuddy")

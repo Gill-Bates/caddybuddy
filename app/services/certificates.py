@@ -42,7 +42,7 @@ class CertificateInfo:
     source: str = "none"  # local | remote | none
     match_type: str | None = None  # san | wildcard
     is_wildcard: bool = False
-    covering_name: str | None = None  # e.g. "*.cirrio.de"
+    covering_name: str | None = None  # e.g. "*.example.com"
     checked_at: datetime | None = None
     diagnostics: tuple[str, ...] = ()
     local_artifact_present: bool = False
@@ -105,8 +105,8 @@ def certificate_names(certificate: x509.Certificate) -> tuple[CertificateName, .
 def dns_name_covers(cert_name: str, domain: str) -> tuple[bool, str | None]:
     """Return whether a single certificate DNS name covers a domain.
 
-    Wildcards match exactly one additional label: ``*.cirrio.de`` covers
-    ``grafana.cirrio.de`` but neither ``cirrio.de`` nor ``a.b.cirrio.de``.
+    Wildcards match exactly one additional label: ``*.example.com`` covers
+    ``grafana.example.com`` but neither ``example.com`` nor ``a.b.example.com``.
     """
     cert_name = cert_name.lower().strip()
     domain = domain.lower().strip()
@@ -115,7 +115,7 @@ def dns_name_covers(cert_name: str, domain: str) -> tuple[bool, str | None]:
     if cert_name == domain:
         return True, "exact"
     if cert_name.startswith("*."):
-        suffix = cert_name[1:]  # ".cirrio.de"
+        suffix = cert_name[1:]  # ".example.com"
         if domain.endswith(suffix):
             remainder = domain[: -len(suffix)]
             if remainder and "." not in remainder:
@@ -170,6 +170,12 @@ def load_x509_certificate_from_path(certificate_path: Path) -> x509.Certificate 
     return load_x509_certificate_bytes(certificate_bytes)
 
 
+def is_caddy_issuer_name(value: str) -> bool:
+    """Return whether a Caddy storage directory name denotes an ACME issuer."""
+    normalized = value.strip().lower()
+    return normalized == "acme" or normalized.endswith("-directory")
+
+
 def artifact_scope_from_cert_path(cert_path: Path, certificates_path: Path) -> str | None:
     try:
         relative_path = cert_path.resolve(strict=False).relative_to(certificates_path.resolve(strict=False))
@@ -185,7 +191,7 @@ def artifact_scope_from_cert_path(cert_path: Path, certificates_path: Path) -> s
     filename = filename.strip().lower()
     if not issuer_name or not scope_name:
         return None
-    if issuer_name != "acme" and not issuer_name.endswith("-directory"):
+    if not is_caddy_issuer_name(issuer_name):
         return None
     if filename != f"{scope_name}.crt":
         return None
@@ -255,7 +261,7 @@ def scan_certificate_storage(certificates_path: Path | None) -> tuple[list[Parse
         if not certificates_path.is_dir():
             logger.warning("Certificate storage path is not a directory: %s", certificates_path)
             return [], True
-    except (OSError, PermissionError) as exc:
+    except OSError as exc:
         logger.warning("Could not inspect certificate storage path %s: %s", certificates_path, exc)
         return [], True
 
@@ -289,13 +295,12 @@ def scan_certificate_storage(certificates_path: Path | None) -> tuple[list[Parse
                         artifact_scope_name=artifact_scope,
                     )
                 )
-            except (OSError, PermissionError) as exc:
+            except OSError as exc:
                 storage_error = True
                 logger.warning("Could not inspect certificate file %s: %s", cert_path, exc)
             except Exception as exc:  # noqa: BLE001 -- untrusted cert file, any parse failure is skippable
                 logger.debug("Skipping certificate file after parse failure: %s (%s)", cert_path, exc)
-                continue
-    except (OSError, PermissionError) as exc:
+    except OSError as exc:
         logger.warning("Could not scan certificate storage %s: %s", certificates_path, exc)
         storage_error = True
 

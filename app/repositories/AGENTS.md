@@ -12,6 +12,7 @@ Database access layer — one repository class per aggregate, wrapping ordinary 
 | `users.py` | `UserRepository` + `DuplicateUserError`; username/email normalization and password-hash/role validation helpers; OTP state changes are conditional atomic `UPDATE`s (enrollment only while disabled, strictly increasing TOTP counter, compare-and-swap on recovery-code hashes). |
 | `sites.py` | `SiteRepository` + `DuplicateSiteError` for managed `Site` records. |
 | `ssllabs.py` | `SslLabsRepository` plus helpers `active_scan_cutoff` and `site_uses_https`, for SSL Labs targets/scans/rank history. |
+| `passkeys.py` | `PasskeyRepository` for WebAuthn credentials and ceremony challenges. |
 | `app_settings.py` | `AppSettingsRepository` for the key/value `AppSetting` table, including `_upsert_app_setting` (dialect-aware upsert) and key validation. |
 | `__init__.py` | Package exports. |
 

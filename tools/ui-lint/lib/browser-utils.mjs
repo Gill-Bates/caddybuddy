@@ -11,7 +11,12 @@ import { readFile, writeFile } from 'node:fs/promises';
 import pixelmatch from 'pixelmatch';
 import { PNG } from 'pngjs';
 
-import { LOGIN_CAPTCHA_MIN_AGE_MS } from './constants.mjs';
+import {
+    LOGIN_CAPTCHA_MIN_AGE_MS,
+    SENSITIVE_QUERY_PARAM_RE,
+    SENSITIVE_TEXT_RE,
+    URL_IN_TEXT_RE,
+} from './constants.mjs';
 import { createTotpCounterReserver, totpCode } from './totp.mjs';
 
 const DEFAULT_NAV_TIMEOUT_MS = Number.parseInt(process.env.UILINT_NAV_TIMEOUT_MS || '60000', 10);
@@ -28,9 +33,6 @@ const OTP_CHALLENGE_PATH = '/login/otp';
 const OTP_SUBMIT_ATTEMPTS = 2;
 const defaultReserveTotpCounter = createTotpCounterReserver();
 const LOGIN_CSRF_FAILURE_RE = /(?:CSRF token missing or invalid|Invalid CSRF token\.|Security token is missing)/i;
-const SENSITIVE_QUERY_PARAM_RE = /(?:token|secret|key|password|passwd|csrf|session|auth)/i;
-const SENSITIVE_TEXT_RE = /\b(token|secret|password|passwd|csrf|session|authorization)\b\s*[:=]\s*["']?[^"'\s]+/gi;
-const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>]+/g;
 const MOTION_RESET_STYLE_ID = 'ui-lint-motion-reset';
 const STABLE_HEIGHT_ATTEMPTS = 4;
 
@@ -93,14 +95,14 @@ function isRetryableLoginCsrfFailure(text) {
 }
 
 
-function normalizePathSegment(name, { maxLen = 100 } = {}) {
+function normalizePathSegment(name) {
     const raw = String(name);
     const base = raw
         .replace(/[^a-z0-9-_]+/gi, '_')
         .replace(/^_+|_+$/g, '')
         .toLowerCase() || 'artifact';
     const suffix = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 8);
-    return `${base.slice(0, maxLen)}-${suffix}`;
+    return `${base.slice(0, 100)}-${suffix}`;
 }
 
 
@@ -114,9 +116,6 @@ function resolveArtifactPath(outputDir, fileName) {
     return resolvedPath;
 }
 
-export function sanitize(name) {
-    return normalizePathSegment(name);
-}
 
 export async function installLayoutShiftObserver(context) {
     await context.addInitScript(() => {
@@ -160,9 +159,8 @@ export async function disableMotion(page, motionResetCss, viewName = 'unknown') 
     }
 }
 
-// Runs the analyzers that need a media feature other than the audit default
-// (prefers-reduced-motion: reduce, see disableMotion) and restores that default.
-// A probe the browser engine cannot emulate yields null, not a finding.
+// Runs analyzers needing a media feature other than the audit default (see disableMotion)
+// and restores it; a probe the engine cannot emulate yields null, not a finding.
 export async function collectPreferenceProbes(page) {
     let toastExit;
     await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -190,9 +188,8 @@ async function probeReducedTransparency(page) {
         return null;
     }
     try {
-        // Reduced motion is switched off on purpose: app.css also drops blurs
-        // under prefers-reduced-motion, which would hide a missing
-        // reduced-transparency override behind the audit default.
+        // Reduced motion is off on purpose: app.css also drops blurs under it, which
+        // would hide a missing reduced-transparency override.
         await session.send('Emulation.setEmulatedMedia', {
             features: [
                 { name: 'prefers-reduced-transparency', value: 'reduce' },
@@ -633,17 +630,11 @@ export async function captureStablePair(page, {
     // (e.g. dashboard) never reach networkidle state
     await page.waitForLoadState('load', { timeout: 30000 })
         .catch((err) => console.warn(`[${name}] waitForLoadState timed out: ${err.message}`));
-    // Chromium's first full-page capture on a touch-emulated device (mobile/
-    // tablet projects) flips the page's hover/pointer media query match away
-    // from the emulated touch values as a side effect of the CDP
-    // capture-beyond-viewport path. Any CSS gated on
-    // `(hover: none) and (pointer: coarse)` (e.g. the 16px iOS zoom-guard
-    // font size on form controls) then un-applies, changing layout height
-    // between the first and second screenshot of the pair. Absorb that
-    // one-time flip with a throwaway capture before measuring/comparing.
+    // Chromium's first touch-emulated full-page capture flips the hover/pointer media match;
+    // a throwaway capture absorbs that flip before the compared pair.
     await page.screenshot({ fullPage: true, animations: 'disabled' });
     await waitForStableFullPageHeight(page, { settleMs: screenshotSettleMs });
-    const safeName = sanitize(name);
+    const safeName = normalizePathSegment(name);
     const shotA = resolveArtifactPath(screenshotDir, `${safeName}-a.png`);
     const shotB = resolveArtifactPath(screenshotDir, `${safeName}-b.png`);
     await page.screenshot({ path: shotA, fullPage: true, animations: 'disabled' });
@@ -654,7 +645,7 @@ export async function captureStablePair(page, {
 
 export async function diffScreenshots({ name, shotA, shotB, screenshotDir }) {
     const { diff, mismatchedPixels, totalPixels, sizeMismatch, dimensions } = await comparePngPair(shotA, shotB);
-    const diffPath = resolveArtifactPath(screenshotDir, `${sanitize(name)}-diff.png`);
+    const diffPath = resolveArtifactPath(screenshotDir, `${normalizePathSegment(name)}-diff.png`);
     await writeFile(diffPath, PNG.sync.write(diff), { mode: 0o600 });
     return {
         mismatchedPixels,
@@ -672,7 +663,7 @@ export async function captureKpiCards(page, viewName, screenshotDir) {
     const paths = [];
 
     for (let i = 0; i < count; i += 1) {
-        const pathOut = resolveArtifactPath(screenshotDir, `${sanitize(viewName)}-kpi-${i}.png`);
+        const pathOut = resolveArtifactPath(screenshotDir, `${normalizePathSegment(viewName)}-kpi-${i}.png`);
         await cards.nth(i).screenshot({ path: pathOut });
         paths.push(pathOut);
     }

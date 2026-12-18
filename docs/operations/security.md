@@ -27,15 +27,15 @@ CaddyBuddy includes:
 
 ## Passkeys
 
-Passkeys are enrolled per account under **Settings → Passkey**, up to 10 per account, each with an optional device name. Enrollment and deletion require the current password. A registered passkey can then be used to sign in from the login page instead of a password, using the platform authenticator or a security key via `navigator.credentials`. The passkey button only appears on the login page once at least one passkey is registered.
+Passkeys are enrolled per account under **Settings → Passkey**, up to 10 per account, each with an optional device name. Enrollment and deletion require the current password. A registered passkey can then be used to sign in from the login page instead of a password, using the device's built-in authenticator or a security key. The passkey button only appears on the login page once at least one passkey is registered.
 
 - A passkey replaces the password only. If the account has two-factor authentication enabled, the TOTP prompt still follows a successful passkey sign-in.
 - Password sign-in always remains available. Removing a passkey — including the last one — cannot lock the account out.
 - Registration is rate limited to 10 requests per minute. Sign-in is rate limited to 10 challenge requests per minute (60 per hour) and 5 verification attempts per minute (20 per hour). Failed verifications are logged with `reason=invalid_passkey`.
 
-Registration and sign-in each run as a short-lived ceremony: the server issues a one-time challenge that expires after five minutes, persisted in the database rather than in the session or process memory, so it survives a worker switch; the challenge is consumed atomically and cannot be replayed.
+Each registration or sign-in must finish within five minutes of starting it.
 
-Ceremonies are bound to a Relying Party ID (a bare hostname) and an expected origin, taken from `CB_PASSKEY_RP_ID` / `CB_PUBLIC_ORIGIN` when configured, otherwise derived from the request. Passkeys are bound to the RP ID, so changing the deployment hostname invalidates every registered credential — set `CB_PASSKEY_RP_ID` explicitly if the deployment hostname can change.
+Passkeys are bound to the hostname CaddyBuddy is served from. Changing the hostname invalidates every registered passkey, so set `CB_PASSKEY_RP_ID` explicitly if the hostname can change. `CB_PUBLIC_ORIGIN` sets the expected public address; see [Environment Variables](../configuration/environment.md#session-settings).
 
 ## Two-factor authentication
 

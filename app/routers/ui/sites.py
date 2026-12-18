@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
@@ -153,8 +153,7 @@ async def _auto_request_certificate_if_missing(
     return False, sync_result.error or "Configuration sync failed while requesting certificate."
 
 
-@router.get("/sites/certificates", response_class=JSONResponse)
-@limiter.limit("10/minute")
+@router.get("/sites/certificates", response_class=JSONResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def sites_certificates(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -228,7 +227,6 @@ async def sites_page(
     sites = await site_repository.list_all(session)
     selected_site = await site_repository.get_by_id(session, site_id) if site_id else None
 
-    # Handle invalid site_id
     if site_id and selected_site is None:
         push_flash(request, "danger", "Site not found.")
         return redirect_to("/sites")
@@ -286,8 +284,7 @@ async def sites_page(
     return render_template(request, "sites.html", current_user=current_user, context=context)
 
 
-@router.post("/sites")
-@limiter.limit("10/minute")
+@router.post("/sites", dependencies=[Depends(rate_limit('10/minute'))])
 async def save_site(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -323,7 +320,6 @@ async def save_site(
 
     try:
         if site_id_raw:
-            # Update existing site
             site_id = parse_int(site_id_raw)
             if site_id is None:
                 push_flash(request, "danger", "Invalid site ID.")
@@ -369,7 +365,7 @@ async def save_site(
                     return redirect_to(f"/sites/{site.id}")
 
                 primary_domain = _primary_domain_name(domain)
-                if primary_domain:
+                if enabled and primary_domain:
                     cert_requested, cert_error = await _auto_request_certificate_if_missing(session, primary_domain)
                     if cert_error:
                         push_flash(
@@ -393,7 +389,6 @@ async def save_site(
             return redirect_to(f"/sites/{site.id}")
 
         else:
-            # Create new site
             if await site_repository.domain_exists(session, domain):
                 push_flash(request, "danger", f"Domain '{domain}' is already assigned to another site.")
                 return redirect_to("/sites")
@@ -419,7 +414,7 @@ async def save_site(
                 return redirect_to("/sites")
 
             primary_domain = _primary_domain_name(domain)
-            if primary_domain:
+            if enabled and primary_domain:
                 cert_requested, cert_error = await _auto_request_certificate_if_missing(session, primary_domain)
                 if cert_error:
                     push_flash(
@@ -446,8 +441,7 @@ async def save_site(
         return redirect_to(target)
 
 
-@router.post("/sites/{site_id}/delete")
-@limiter.limit("10/minute")
+@router.post("/sites/{site_id}/delete", dependencies=[Depends(rate_limit('10/minute'))])
 async def delete_site(
     request: Request,
     site_id: int,
@@ -501,8 +495,62 @@ async def delete_site(
     return redirect_to("/sites")
 
 
-@router.post("/sites/{site_id}/renew-certificate")
-@limiter.limit("5/minute")
+@router.post("/sites/{site_id}/maintenance", dependencies=[Depends(rate_limit('20/minute'))])
+async def set_site_maintenance(
+    request: Request,
+    site_id: int,
+    session: AsyncSession = Depends(get_db_session),
+):
+    """Start (serve normally) or stop (serve the maintenance page) a site and redeploy."""
+    current_user = await require_admin(request, session)
+    if current_user is None:
+        return redirect_to("/")
+
+    form = await validated_csrf_form(request)
+    # The form carries the target state instead of a toggle so a repeated submit is idempotent.
+    action = str(form.get("action", "")).strip().lower()
+    if action not in {"start", "stop"}:
+        push_flash(request, "danger", "Invalid site action.")
+        return redirect_to("/sites")
+
+    site = await site_repository.get_by_id(session, site_id)
+    if site is None:
+        push_flash(request, "danger", "Site not found.")
+        return redirect_to("/sites")
+
+    site_name = site.site_name
+    if not site.enabled:
+        push_flash(request, "warning", f"Site '{site_name}' is disabled. Enable it before starting or stopping it.")
+        return redirect_to("/sites")
+
+    maintenance_mode = action == "stop"
+    past_action = "stopped" if maintenance_mode else "started"
+    if site.maintenance_mode == maintenance_mode:
+        return redirect_to("/sites")
+
+    try:
+        await site_repository.set_maintenance_mode(session, site, maintenance_mode)
+        success, deploy_message = await validate_and_deploy_full_caddyfile(session)
+        if not success:
+            await session.rollback()
+            push_flash(request, "danger", f"Site '{site_name}' was not {past_action}: {deploy_message}")
+            return redirect_to("/sites")
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        logger.exception("Deployment raised unexpectedly after maintenance change id=%s", site_id)
+        push_flash(request, "danger", f"Site '{site_name}' was not {past_action}: deployment failed unexpectedly.")
+        return redirect_to("/sites")
+
+    if maintenance_mode:
+        push_flash(request, "success", f"Site '{site_name}' stopped. Visitors now see the maintenance page.")
+    else:
+        push_flash(request, "success", f"Site '{site_name}' started.")
+    await publish_resource_event("site", "updated", str(site_id))
+    return redirect_to("/sites")
+
+
+@router.post("/sites/{site_id}/renew-certificate", dependencies=[Depends(rate_limit('5/minute'))])
 async def renew_certificate(
     request: Request,
     site_id: int,
@@ -570,7 +618,6 @@ async def renew_certificate(
 
         await publish_resource_event("certificate", "renewing", primary_domain, plan_payload)
 
-        # Sync configuration if it was changed
         sync_result = await sync_caddy_configuration(session, force=False)
         if not sync_succeeded(sync_result.status):
             error_detail = sync_result.error or "Caddy configuration synchronization failed."
@@ -627,8 +674,7 @@ async def renew_certificate(
     return redirect_to("/sites")
 
 
-@router.post("/sites/validate")
-@limiter.limit("20/minute")
+@router.post("/sites/validate", dependencies=[Depends(rate_limit('20/minute'))])
 async def validate_site(
     request: Request,
     session: AsyncSession = Depends(get_db_session),

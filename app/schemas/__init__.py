@@ -9,7 +9,6 @@
 from app.schemas.system import BuildInfoResponse, HealthResponse
 
 __all__ = [
-    # System
     "BuildInfoResponse",
     "HealthResponse",
 ]

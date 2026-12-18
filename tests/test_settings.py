@@ -63,7 +63,9 @@ class SettingsValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Default admin email must be a valid email address"):
             Settings(**_settings_kwargs(default_admin_email="not-an-email"))
 
-    def test_legacy_mixed_case_secret_alias_is_not_accepted(self) -> None:
+    def test_secret_key_alias_is_case_insensitive(self) -> None:
+        # pydantic-settings matches names case-insensitively (case_sensitive=False), which the
+        # fields without an explicit alias rely on; the key strength check still applies.
         with patch.dict(
             os.environ,
             {
@@ -72,10 +74,11 @@ class SettingsValidationTests(unittest.TestCase):
                 "SECRET_KEY": "",
             },
             clear=True,
-        ), self.assertRaisesRegex(ValueError, "Set a strong secret key"):
-            Settings(
-                caddybuddy_SECRET_KEY="StrongSecretKey-1234567890abcdef",
-            )
+        ):
+            settings = Settings(caddybuddy_SECRET_KEY="StrongSecretKey-1234567890abcdef")
+            self.assertEqual(settings.secret_key.get_secret_value(), "StrongSecretKey-1234567890abcdef")
+            with self.assertRaisesRegex(ValueError, "Set a strong secret key"):
+                Settings(caddybuddy_SECRET_KEY="short")
 
     def test_caddy_api_url_uses_cb_env_only(self) -> None:
         with patch.dict(

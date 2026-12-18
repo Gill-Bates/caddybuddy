@@ -1,4 +1,28 @@
-## [1.6.1] - 2026-xx-xx
+## [1.6.2] - 2026-12-18
+- `New` Per-site maintenance mode: stop and start a site from the **All Sites** list. A stopped site keeps its domains and certificates in Caddy but answers every request with HTTP 503 and a maintenance page. The page is edited with a rich-text editor under Settings → General (sanitized to headings, paragraphs, lists, links, and basic text styles) and can be previewed before saving. On screens of 1200px and up, Global Settings and the Maintenance Page appear side by side.
+- `New` The **All Sites** list can be filtered by state (running, stopped, disabled), and disabled action buttons explain why they are unavailable.
+- `New` Two-factor setup and the recovery-code page have copy buttons for the secret, the provisioning URI, and all recovery codes. The sign-in page in setup mode shows the admin username it creates. The passkey remove button is icon-only with a tooltip and screen-reader label.
+- `New` Accessibility: password checks announce met and not met to screen readers, the sidebar keeps keyboard focus inside while open, the SSL Labs history chart announces the selected period and offers text summaries, and focus outlines meet WCAG contrast, also in forced-colors mode.
+- `New` CaddyBuddy requires Python 3.14 (the Docker image runs on it) and is now licensed under the Mozilla Public License 2.0 (previously MIT).
+- `New` The Compose file is now `docker/docker-compose.yaml` (previously `docker-compose.yml.example`) and pulls `latest` by default. It runs with all capabilities dropped except those the entrypoint needs, `no-new-privileges`, and rotated logs. `docker compose` stops with a clear error when the Caddyfile or certificate path does not exist, and the entrypoint warns when `DAC_READ_SEARCH` is missing for a certificate directory it cannot read.
+- `New` Rate limits use a built-in sliding window; IPv6 clients are limited per /64 network, and rejected requests carry a `Retry-After` header.
+- `Fix` The SSL Labs scan button starts a fresh assessment instead of falling back to the cached result, and scans stuck for more than two hours are closed so they no longer block new ones.
+- `Fix` SSL Labs reports an unregistered email address consistently, also when a scan or registration request is rejected, and a scan finishing late no longer lets a second scan for the same domain run alongside it.
+- `Fix` Onboarding offers **Enable Admin API** only for loopback addresses, a Caddyfile above 512 KiB is rejected with a size message instead of a generic error, and the update check keeps a known update after a transient GitHub failure.
+- `Fix` After **Validate**, the Caddyfile and site directives editors show the formatted text and saving keeps it. The Caddyfile formatter no longer misplaces lines after a nested block or after braces in comments and quoted strings.
+- `Fix` A saved Caddyfile is flushed to disk together with its directory entry, so a power loss right after saving cannot bring back the previous file.
+- `Fix` The sign-in page shown after too many attempts can be submitted after the wait without reloading, and keeps its passkey button.
+- `Fix` The certificate button in the **All Sites** list asks "Request certificate for …?" for sites without a certificate, also after the list refreshes. A disabled site no longer triggers a certificate request.
+- `Fix` Adding a passkey while the Passkey tab is open reloads the page to show it instead of leaving the dialog stuck on the busy label.
+- `Fix` The Caddyfile and site directives editors no longer make iOS Safari zoom in on touch devices.
+- `Security` Failed passkey sign-ins return the same message whether the passkey is unknown, belongs to an inactive account, or fails verification. A deactivated account cannot reach the second-factor step.
+- `Security` Form bodies above 2 MiB are rejected with HTTP 413. The Caddy Admin API client no longer follows redirects, upstream URLs reject control characters, embedded credentials and invalid ports, and a damaged session cookie signs the user out instead of failing the request.
+- `Security` Log tracebacks redact sensitive query parameters.
+- `Security` Release images are built from hash-locked dependencies and a once-built set of private wheels, scanned with a complete Trivy report before they are pushed, and published per platform digest with an attestation. Pending Debian security updates are applied in every build stage.
+<details markdown="1">
+<summary>Previous versions...</summary>
+
+## [1.6.1] - 2026-09-17
 
 - `New` SSL Labs report and scan buttons are now icon-only, with descriptive tooltips and screen-reader labels.
 - `New` The Sites and SSL Labs tables share compact 32px row controls on desktop; touch devices and narrow windows keep 44px targets.
@@ -12,9 +36,6 @@
 - `Fix` The Sites page's certificate days-remaining pill now shows just the count (e.g. "68d") with the full description available to screen readers, and the issue date, wildcard coverage, and remote-source notes render on one line with a separator instead of stacking without labels.
 - `Fix` Fixed dark mode styling for admonitions and collapsible sections (e.g. this changelog's "Previous versions" block) on the documentation site.
 - `Fix` Fixed the documentation site's light/dark logo toggle, which previously showed both logo variants stacked together.
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [1.6.0] - 2026-09-16
 

@@ -1,10 +1,24 @@
-.cache/
-Caddyfile
-_caddymanager-main/
+# Context of docker/Dockerfile: only app/, run.py, pyproject.toml, uv.lock, BUILD_INFO,
+# CHANGELOG.md, docker/entrypoint.sh and tools/private_wheels.py are used.
+
+# --- Repository metadata ---
+.git/
+.github/
+.gitignore
+.dockerignore
+.trivyignore
+
+# --- Agent tooling and instructions ---
+.agents/
 .claude/
 **/.claude/
 .codex/
 **/.codex/
+.kiro/
+.omc/
+**/.omc/
+.omx/
+**/.omx/
 AGENTS.md
 **/AGENTS.md
 CLAUDE.md
@@ -17,54 +31,75 @@ copilot-instructions.md
 **/*.instructions.md
 *.prompt.md
 **/*.prompt.md
-.coverage
-.coverage.*
-coverage.xml
-*.crt
-data/
-*.db
-*.db-*
-docker/docker-compose.yml.example
-.dockerignore
-docker/README_docker.md
-.DS_Store
-.env
-.env.*
-env/
-ENV/
-.envrc
+_caddymanager-main/
 full_codebase*
-.git/
-.github/
-.github/agents/
-.gitignore
-htmlcov/
-*.key
-*.log
-.mypy_cache/
-node_modules/
-.omc/
-.omx/
-**/.omc/
-**/.omx/
-.kiro/
-*.pem
-__pycache__/
-*.py[cod]
-*.pyd
-*.pyo
-__pypackages__/
-.pytest_cache/
+
+# --- Documentation, tests and tooling ---
 README.md
-.ruff_cache/
+LICENSE
+zensical.toml
 setup.conf
-*.sqlite
-*.sqlite-*
+docs/
+site/
 tests/
-*.tmp
-tools/ui-lint/tmp-*.mjs
+# Only tools/private_wheels.py is used (bind mount); order matters here.
 tools/
-.trivyignore
+!tools/private_wheels.py
+
+# --- Compose and container files: only the entrypoint is copied; order matters here ---
+docker/*
+!docker/entrypoint.sh
+
+# Docker anchors patterns at the context root; **/ also reaches the copied app/ tree.
+# --- Secrets and local configuration ---
+**/.env
+**/.env.*
+**/.envrc
+**/*.crt
+**/*.key
+**/*.pem
+
+# --- Runtime data and logs ---
+Caddyfile
+data/
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/*.log
+**/*.tmp
+
+# --- Python, virtual environments, caches and coverage ---
+**/__pycache__/
+**/*.py[cod]
+**/*.pyd
+__pypackages__/
 .venv-*/
 .venv/
 venv/
+env/
+ENV/
+build/
+**/*.egg-info/
+.cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+**/.hypothesis/
+**/.mypy_cache/
+**/.pytest_cache/
+**/.ruff_cache/
+**/node_modules/
+
+# --- Release artifacts ---
+/wheels/
+/wheel-artifact/
+/digests/
+/trivy-*
+*.whl
+
+# --- Editors and OS ---
+.idea/
+.vscode/
+**/.DS_Store

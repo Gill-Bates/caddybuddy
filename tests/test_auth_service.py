@@ -17,7 +17,7 @@ import bcrypt
 from pydantic import SecretStr
 
 from app.config.settings import get_settings
-from tests.env_overrides import ModuleEnv
+from tests.env_overrides import ModuleEnv, clear_auth_key_caches
 
 _ENV = ModuleEnv()
 
@@ -33,15 +33,11 @@ def tearDownModule() -> None:
 class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         _ENV.apply()
-        auth_module._password_pepper_bytes.cache_clear()
-        auth_module._otp_fernet.cache_clear()
-        auth_module._recovery_code_key.cache_clear()
+        clear_auth_key_caches()
 
     def tearDown(self) -> None:
         get_settings.cache_clear()
-        auth_module._password_pepper_bytes.cache_clear()
-        auth_module._otp_fernet.cache_clear()
-        auth_module._recovery_code_key.cache_clear()
+        clear_auth_key_caches()
 
     async def test_verify_password_returns_false_for_invalid_bcrypt_hash(self) -> None:
         verified = await AuthService.verify_password("Password123!", "not-a-bcrypt-hash")
@@ -218,19 +214,38 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
             role="admin",
         )
 
-    async def test_ensure_default_admin_returns_none_for_insecure_password(self) -> None:
+    async def test_ensure_default_admin_rejects_insecure_password(self) -> None:
         session = SimpleNamespace(begin_nested=lambda: None)
-
-        with patch.object(auth_module.user_repository, "exists_any", new=AsyncMock(return_value=False)):
-            result = await auth_module.auth_service.ensure_default_admin(
+        for password in ("admin", "change-me", "short"):
+            with (
+                self.subTest(password=password),
+                patch.object(auth_module.user_repository, "exists_any", new=AsyncMock(return_value=False)),
+                self.assertRaises(auth_module.WeakPasswordError),
+            ):
+                await auth_module.auth_service.ensure_default_admin(
+                    session,
+                    username="admin",
+                    password=password,
+                    email="admin@example.com",
+                )
+    async def test_ensure_default_admin_keeps_surrounding_whitespace(self) -> None:
+        class _Savepoint:
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        session = SimpleNamespace(begin_nested=lambda: _Savepoint())
+        with (
+            patch.object(auth_module.user_repository, "exists_any", new=AsyncMock(return_value=False)),
+            patch.object(auth_module.AuthService, "hash_password", new=AsyncMock(return_value="h")) as hash_password,
+            patch.object(auth_module.user_repository, "create", new=AsyncMock(return_value=SimpleNamespace(id=1))),
+        ):
+            await auth_module.auth_service.ensure_default_admin(
                 session,
                 username="admin",
-                password="admin",
+                password=" Abcdef1! ",
                 email="admin@example.com",
             )
-
-        self.assertIsNone(result)
-
-
+        hash_password.assert_awaited_once_with(" Abcdef1! ")
 if __name__ == "__main__":
     unittest.main()

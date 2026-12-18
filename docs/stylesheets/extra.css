@@ -20,8 +20,8 @@
     --md-accent-fg-color: var(--cb-warm-strong);
     --md-default-bg-color: var(--cb-bg-soft);
     --md-default-fg-color: var(--cb-text);
-    /* Foreground-Abstufungen explizit setzen, damit Tagline und
-       Card-Borders die Marken-Töne statt der Material-Defaults nutzen. */
+    /* Set the foreground shades explicitly so the tagline and card borders use
+       the brand tones instead of the Material defaults. */
     --md-default-fg-color--light: var(--cb-muted);
     --md-default-fg-color--lighter: rgba(92, 103, 115, 0.5);
     --md-default-fg-color--lightest: var(--cb-border);
@@ -30,9 +30,8 @@
 }
 
 [data-md-color-scheme="caddybuddy-dark"] {
-    /* Marken-Variablen für den gesamten Dark-Scope überschreiben, nicht
-       nur innerhalb von .md-content__inner (sonst erben Tabs, Suche,
-       Footer etc. weiterhin die hellen :root-Werte). */
+    /* Override the brand variables for the whole dark scope, or tabs, search and
+       footer would keep inheriting the light :root values. */
     --cb-surface: rgba(21, 34, 46, 0.9);
     --cb-border: rgba(238, 242, 244, 0.1);
     --cb-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
@@ -56,12 +55,8 @@
     --md-code-bg-color: #15222e;
     --md-footer-bg-color: #0b131a;
     --md-footer-bg-color--dark: #080e13;
-    /* Material's own :root fallback pins these to the light defaults for
-       any scheme name other than the built-in "default"/"slate" (see the
-       #only-light/#only-dark comment above); re-declare them here so
-       admonitions and <details> (e.g. the changelog's "Previous
-       versions..." block) aren't stuck with a light background/text in
-       dark mode. */
+    /* Material's :root fallback pins these to light defaults for custom scheme names (see
+       the #only-light/#only-dark comment below), so admonitions and <details> follow dark mode. */
     --md-admonition-fg-color: var(--md-default-fg-color);
     --md-admonition-bg-color: var(--md-default-bg-color);
 }
@@ -118,10 +113,8 @@ body {
     max-width: min(100%, 31rem);
 }
 
-/* Material's built-in #only-light/#only-dark rules target the default
-   scheme names ("default"/"slate"). Since this theme uses custom scheme
-   names ("caddybuddy"/"caddybuddy-dark"), those rules never match and both
-   logo variants render stacked. Re-declare the toggle for our scheme names. */
+/* Material's #only-light/#only-dark rules match only default/slate, so both logos would
+   stack; re-declare them for the custom scheme names. */
 [data-md-color-scheme="caddybuddy"] img[src$="#only-dark"],
 [data-md-color-scheme="caddybuddy-dark"] img[src$="#only-light"] {
     display: none;
@@ -140,7 +133,7 @@ body {
 
 .md-typeset .grid.cards>ul>li,
 .md-typeset .grid.cards>ol>li {
-    /* Fallback für Browser ohne color-mix-Unterstützung. */
+    /* Fallback for browsers without color-mix support. */
     background: var(--md-default-bg-color);
     background: color-mix(in srgb, var(--md-default-bg-color) 82%, transparent);
     border: 1px solid var(--md-default-fg-color--lightest);

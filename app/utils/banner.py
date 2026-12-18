@@ -46,7 +46,6 @@ def _load_version_info() -> tuple[str, str]:
     version = get_version()
     build_info_raw = _read_text(_BUILD_INFO_FILE, "")
     
-    # Parse BUILD_INFO key=value format to extract GIT_SHA
     git_sha = ""
     for line in build_info_raw.splitlines():
         if line.startswith("GIT_SHA="):

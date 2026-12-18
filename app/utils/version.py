@@ -20,8 +20,9 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 @lru_cache(maxsize=1)
 def get_version() -> str:
-    """Return ``[project] version`` from pyproject.toml, the single source of
-    truth for the release version, or 'dev' when it cannot be read.
+    """Return ``[project] version`` from pyproject.toml, or 'dev' when it cannot be read.
+
+    pyproject.toml is the single source of truth for the release version.
     """
     path = _PROJECT_ROOT / "pyproject.toml"
     try:

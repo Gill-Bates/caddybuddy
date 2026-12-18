@@ -40,15 +40,6 @@ class UICommonTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 303)
                 self.assertEqual(response.headers["location"], "/onboarding")
 
-    async def test_require_onboarding_completed_ignores_runtime_onboarding_required(self) -> None:
-        with patch(
-            "app.routers.ui._common.get_onboarding_state",
-            new=AsyncMock(return_value=SimpleNamespace(status="completed")),
-        ):
-            response = await require_onboarding_completed(AsyncMock())
-
-        self.assertIsNone(response)
-
     async def test_require_onboarding_completed_allows_completed_runtime(self) -> None:
         with patch(
             "app.routers.ui._common.get_onboarding_state",
@@ -65,6 +56,16 @@ class UICommonTests(unittest.IsolatedAsyncioTestCase):
         kicker_index = template.index('class="brand-mark__kicker"')
         self.assertLess(logo_index, kicker_index)
 
+    async def test_sidebar_and_badge_text_use_contrast_safe_colours(self) -> None:
+        template = Path("app/templates/base.html").read_text(encoding="utf-8")
+        css = Path("app/static/css/app.css").read_text(encoding="utf-8")
+        self.assertIn("sidebar-user__role", template)
+        self.assertNotIn("text-body-secondary small text-uppercase", template)
+        self.assertIn(".app-sidebar .sidebar-user__role {\n    /*", css)
+        self.assertIn(".app-sidebar :focus-visible {", css)
+        self.assertIn(".maintenance-editor__content a {", css)
+        self.assertIn('.ssllabs-problem-domains__grade:is([data-grade-rank="6"]', css)
+
     async def test_sidebar_backdrop_drops_its_blur_for_reduced_transparency(self) -> None:
         css = Path("app/static/css/app.css").read_text(encoding="utf-8")
 
@@ -74,6 +75,17 @@ class UICommonTests(unittest.IsolatedAsyncioTestCase):
         )
         # Same specificity: an override placed before the blur rule loses to it.
         self.assertLess(blur_index, override_index)
+
+
+
+class UICommonHelperTests(unittest.TestCase):
+    def test_safe_next_rejects_open_redirect_forms(self) -> None:
+        from app.routers.ui._common import safe_next
+
+        for value in (None, "", "//evil.com", "/%2f/evil.com", "/\\evil.com", "/a\nb", "https://evil.com", "x"):
+            with self.subTest(value=value):
+                self.assertEqual(safe_next(value), "/")
+        self.assertEqual(safe_next("/sites?a=1"), "/sites?a=1")
 
 
 if __name__ == "__main__":

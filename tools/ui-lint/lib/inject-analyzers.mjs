@@ -39,9 +39,6 @@ export async function installAnalyzers(context) {
     });
 }
 
-/**
- * Ensure the UI-lint analyzer bundle is available on the given page.
- */
 export async function injectAnalyzers(page) {
     if (PAGE_INJECTION.has(page)) {
         return PAGE_INJECTION.get(page);

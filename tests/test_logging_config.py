@@ -60,6 +60,19 @@ class LoggingConfigTests(unittest.TestCase):
         self.assertNotIn("secret-value", output)
         self.assertRegex(output, r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z ")
 
+    def test_default_formatter_redacts_secrets_in_tracebacks(self) -> None:
+        formatter = TimestampDefaultFormatter(fmt="%(message)s", use_colors=False)
+        try:
+            raise RuntimeError("GET /cb?access_token=secret-value failed")
+        except RuntimeError:
+            import sys
+
+            exc_info = sys.exc_info()
+        record = logging.LogRecord("app.test", logging.ERROR, __file__, 1, "failed", (), exc_info)
+        output = formatter.format(record)
+        self.assertIn("access_token=***REDACTED***", output)
+        self.assertNotIn("secret-value", output)
+
     def test_access_formatter_redacts_request_line_from_args(self) -> None:
         formatter = TimestampAccessFormatter(
             fmt='%(timestamp)s %(client_addr)s - "%(request_line)s" %(status_code)s',
@@ -84,15 +97,18 @@ class LoggingConfigTests(unittest.TestCase):
     def test_build_log_config_keeps_noisy_dependency_loggers_at_requested_level(self) -> None:
         config = build_log_config("debug")
 
-        self.assertEqual(config["loggers"]["httpx"]["level"], "DEBUG")
+        self.assertEqual(config["loggers"]["httpx2"]["level"], "DEBUG")
+        self.assertEqual(config["loggers"]["httpcore2"]["level"], "DEBUG")
         self.assertEqual(config["loggers"]["sqlalchemy.engine"]["level"], "WARNING")
         self.assertEqual(config["loggers"]["sqlalchemy.pool"]["level"], "WARNING")
         self.assertEqual(config["handlers"]["default"]["filters"], ["suppress_verbose_dependencies"])
 
     def test_suppress_verbose_dependency_filter_matches_config_intent(self) -> None:
         cases = [
-            ("httpx", logging.DEBUG, False),
-            ("httpx", logging.INFO, True),
+            ("httpx2", logging.DEBUG, False),
+            ("httpx2", logging.INFO, True),
+            ("httpcore2.http11", logging.DEBUG, False),
+            ("httpcore2.connection", logging.INFO, True),
             ("app.service", logging.DEBUG, True),
         ]
 

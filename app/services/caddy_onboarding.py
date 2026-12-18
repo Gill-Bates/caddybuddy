@@ -28,7 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config.settings import get_settings
 from app.models.entities import CaddyBuddyState
 from app.services.caddy import CaddyAdminClient, CaddyServiceError
-from app.services.caddyfile_manager import onboard_caddy, onboarding_succeeded
+from app.services.caddyfile_manager import (
+    _INPLACE_WRITE_FALLBACK_ERRNOS,
+    _write_caddyfile_in_place,
+    onboard_caddy,
+    onboarding_succeeded,
+)
 from app.services.runtime_settings import (
     discover_caddyfile_candidates,
     normalize_caddy_api_url,
@@ -47,6 +52,8 @@ _DEFAULT_CADDYFILE_PATH = Path("/opt/caddybuddy/Caddyfile")
 
 # Modes whose running Caddy can have its disabled Admin API enabled in place.
 _ADMIN_API_ASSIST_MODES: frozenset[str] = frozenset({"host", "existing_config"})
+# Modes that deploy the bundled starter Caddyfile.
+_DEFAULT_CONFIG_MODES: frozenset[str] = frozenset({"unconfigured", "default_config"})
 # Poll budget while waiting for the Admin API to come up after a restart.
 _ADMIN_API_ENABLE_POLL_ATTEMPTS = 10
 _ADMIN_API_ENABLE_POLL_SECONDS = 1.5
@@ -84,10 +91,8 @@ _RUNTIME_LOCATION_LABELS = {
     "container": "Docker container",
 }
 
-# Two-question step-1 model. The wizard asks "Where does Caddy run?" and (only for the
-# host path) "What should CaddyBuddy start from?". Both answers map back to the single
-# OnboardingMode the preflight/execute state machine already understands, so the wizard's
-# decision flow stays linear without changing that state machine.
+# Step 1 asks where Caddy runs and (host only) what to start from; both answers map to one
+# OnboardingMode, so the preflight/execute state machine stays unchanged.
 _CADDY_LOCATIONS: tuple[tuple[str, str, str], ...] = (
     ("host", "Caddy runs on this host",
      "CaddyBuddy and Caddy share the same Linux host."),
@@ -106,9 +111,8 @@ _CADDY_SOURCE_TO_MODE: dict[str, str] = {
     "existing": "existing_config",
     "empty": "default_config",
 }
-# Reverse map so returning to step 1 can re-check the radios that produced the stored mode.
-# ``unconfigured`` and ``default_config`` behave identically (both deploy the bundled config),
-# so both map back to the single "empty" source choice.
+# Reverse map to re-check the step-1 radios; ``unconfigured`` and ``default_config`` both deploy
+# the bundled config, so both map back to the "empty" source choice.
 _MODE_TO_CHOICE: dict[str, tuple[str, str]] = {
     "missing": ("missing", ""),
     "docker": ("docker", ""),
@@ -146,7 +150,7 @@ class OnboardingWizardState:
     caddyfile_readable: bool = False
     caddyfile_writable: bool = False
     default_config_exists: bool = False
-    # UI-only: drives the step-2 "Enable Admin API" assist panel. NEVER trusted by the service
+    # UI-only: drives the step-3 "Enable Admin API" assist panel. Never trusted by the service
     # action, which recomputes every safety condition before touching the Caddyfile.
     admin_api_assist_available: bool = False
 
@@ -179,8 +183,7 @@ class OnboardingWizardState:
             return cls()
         if not isinstance(payload, dict):
             return cls()
-        allowed = {field_name for field_name in cls.__dataclass_fields__}
-        return cls(**{key: value for key, value in payload.items() if key in allowed})
+        return cls(**{key: value for key, value in payload.items() if key in cls.__dataclass_fields__})
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -290,10 +293,6 @@ def detect_runtime_location() -> str:
     return "host"
 
 
-def _default_config_modes() -> set[str]:
-    return {"unconfigured", "default_config"}
-
-
 def _requires_writable_caddyfile(mode: str | None) -> bool:
     return mode in {"host", "existing_config", "unconfigured", "default_config"}
 
@@ -328,8 +327,12 @@ async def get_onboarding_state(session: AsyncSession) -> OnboardingWizardState:
 
 async def lock_onboarding_state(session: AsyncSession) -> OnboardingWizardState:
     bind = session.get_bind()
-    if bind.dialect.name == "sqlite" and not session.in_transaction():
-        await session.execute(text("BEGIN IMMEDIATE"))
+    if bind.dialect.name == "sqlite":
+        # A prior SELECT (e.g. the admin lookup) autobegins the session but not SQLite itself,
+        # so the driver state decides whether the write lock still has to be taken.
+        raw_connection = await (await session.connection()).get_raw_connection()
+        if not raw_connection.driver_connection.in_transaction:
+            await session.execute(text("BEGIN IMMEDIATE"))
     row = await session.get(CaddyBuddyState, _STATE_KEY, with_for_update=True)
     return OnboardingWizardState.from_json(row.value if row is not None else None)
 
@@ -360,13 +363,12 @@ async def start_onboarding(
     normalized_mode = mode.strip().lower()
     if normalized_mode not in _VALID_MODES:
         raise ValueError("Choose a supported Caddy onboarding situation.")
-    # The runtime location is auto-detected. An explicit, non-empty value is honoured
-    # (and validated); a missing or blank value falls back to detection instead of
-    # raising, so the wizard never blocks step 1 on a question it no longer asks.
+    # An explicit runtime location is validated; a blank one falls back to detection, so the
+    # wizard never blocks step 1 on a question it no longer asks.
     normalized_runtime_location = (
         normalize_runtime_location(runtime_location)
         if runtime_location and runtime_location.strip()
-        else detect_runtime_location()
+        else await asyncio.to_thread(detect_runtime_location)
     )
 
     state = await lock_onboarding_state(session)
@@ -405,11 +407,12 @@ async def save_onboarding_location(
     state.mode = None
     state.status = "not_started"
     state.pending_location = normalized
-    runtime_location = (
-        "container" if normalized == "docker"
-        else detect_runtime_location() if normalized == "missing"
-        else "host"
-    )
+    if normalized == "docker":
+        runtime_location = "container"
+    elif normalized == "missing":
+        runtime_location = await asyncio.to_thread(detect_runtime_location)
+    else:
+        runtime_location = "host"
     state.runtime_location = runtime_location
     state.caddyfile_path = suggest_caddyfile_path(
         runtime_location,
@@ -520,14 +523,14 @@ def _atomic_write_text(
     mode: int | None = None,
     owner: tuple[int, int] | None = None,
 ) -> None:
-    fd, raw_temp_path = tempfile.mkstemp(
-        dir=target_path.parent,
-        prefix=f".{target_path.name}.caddybuddy-",
-        text=True,
-    )
-    temp_path = Path(raw_temp_path)
-
+    temp_path: Path | None = None
     try:
+        fd, raw_temp_path = tempfile.mkstemp(
+            dir=target_path.parent,
+            prefix=f".{target_path.name}.caddybuddy-",
+            text=True,
+        )
+        temp_path = Path(raw_temp_path)
         with os.fdopen(fd, "w", encoding="utf-8") as temp_file:
             temp_file.write(content)
             temp_file.flush()
@@ -539,7 +542,7 @@ def _atomic_write_text(
         if owner is not None:
             try:
                 os.chown(temp_path, owner[0], owner[1])
-            except (PermissionError, OSError):
+            except OSError:
                 logger.warning(
                     "Could not set ownership of %s to uid=%s gid=%s; "
                     "file ownership may drift from the expected owner.",
@@ -549,10 +552,27 @@ def _atomic_write_text(
                 )
 
         temp_path.replace(target_path)
-    except Exception:
-        with suppress(OSError):
-            temp_path.unlink(missing_ok=True)
+    except Exception as exc:
+        if temp_path is not None:
+            with suppress(OSError):
+                temp_path.unlink(missing_ok=True)
+        if isinstance(exc, OSError) and exc.errno in _INPLACE_WRITE_FALLBACK_ERRNOS:
+            # Single-file bind mounts cannot be replaced by rename; write through the mounted inode.
+            logger.debug("Caddyfile %s cannot be replaced atomically (%s); writing in place.", target_path, exc)
+            _write_caddyfile_in_place(target_path, content)
+            return
         raise
+
+    # The replace already succeeded; a failing directory fsync only weakens the
+    # durability guarantee and must not turn a completed write into an error.
+    try:
+        dir_fd = os.open(target_path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        logger.warning("Could not fsync Caddyfile directory after replace: %s", target_path.parent)
 
 
 def _enable_admin_in_caddyfile_sync(path_value: str, admin_endpoint: str) -> str:
@@ -661,10 +681,7 @@ def _prepare_default_config_sync(
 ) -> str | None:
     raw = _read_default_config_sync()
     content = _render_default_config(raw, acme_email=acme_email, admin_api_url=admin_api_url)
-    try:
-        target_path = Path(normalize_caddyfile_path(target_path_value))
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    target_path = Path(normalize_caddyfile_path(target_path_value))
 
     backup_path: Path | None = None
     mode: int | None = 0o600
@@ -755,7 +772,7 @@ async def _probe_admin_api(admin_api_url: str) -> tuple[bool, str | None, bool, 
                     await client.get_config()
                     config_readable = True
                 except CaddyServiceError:
-                    config_readable = False
+                    pass
             return reachable, version, config_readable, None
     except (CaddyServiceError, OSError, ValueError) as exc:
         return False, None, False, str(exc)
@@ -831,11 +848,8 @@ async def run_onboarding_preflight(
             "'admin off' is set) and re-run preflight.",
             "admin_api_url",
         )
-    # Caddy's admin API has no version endpoint (GET / returns 404), so an absent version
-    # string is normal and must not block onboarding. A reachable structured admin API —
-    # /config/ returning JSON, which is what `reachable` confirms — is itself proof of Caddy
-    # 2.x, since the JSON config API does not exist in Caddy 1.x. Only reject a version that
-    # is actually reported and is not 2.x.
+    # The admin API has no version endpoint, and a reachable JSON /config/ already proves Caddy 2.x;
+    # reject only a reported version that is not 2.x.
     if version is not None and not version.lstrip("v").startswith("2."):
         add_error(f"Caddy 2.x is required; detected {version}.", "admin_api_url")
     if state.mode == "existing_config" and not config_readable:
@@ -844,7 +858,7 @@ async def run_onboarding_preflight(
             "admin_api_url",
         )
 
-    allow_target_create = state.mode in _default_config_modes()
+    allow_target_create = state.mode in _DEFAULT_CONFIG_MODES
     caddyfile_readable, caddyfile_writable, caddyfile_error = await asyncio.to_thread(
         _inspect_caddyfile_path,
         normalized_caddyfile_path,
@@ -874,9 +888,17 @@ async def run_onboarding_preflight(
         else:
             add_error(caddyfile_error, "caddyfile_path")
 
-    if state.mode in _default_config_modes() and not default_config_exists:
+    if state.mode in _DEFAULT_CONFIG_MODES and not caddyfile_error and caddyfile_writable:
+        # An existing file in a read-only parent passes the check above but fails at backup/replace.
+        replaceable_default, replace_error = await asyncio.to_thread(
+            _caddyfile_atomically_replaceable_sync, normalized_caddyfile_path
+        )
+        if not replaceable_default:
+            add_error(replace_error or "Caddyfile parent directory is not writable.", "caddyfile_path")
+
+    if state.mode in _DEFAULT_CONFIG_MODES and not default_config_exists:
         add_error("Default config /opt/caddybuddy/Caddyfile does not exist.", "caddyfile_path")
-    elif state.mode in _default_config_modes():
+    elif state.mode in _DEFAULT_CONFIG_MODES:
         try:
             await asyncio.to_thread(_read_default_config_sync)
         except ValueError as exc:
@@ -889,9 +911,8 @@ async def run_onboarding_preflight(
     state.caddy_version = version
     state.backup_path = None
     state.last_preflight_at = _now_iso()
-    # Drives wizard step routing: only a clean preflight advances to step 3 (review/execute).
-    # A failed preflight keeps the user on step 2 to fix the offending fields. This flag is
-    # intentionally not cleared by an execution failure, so retries stay on step 3.
+    # Only a clean preflight advances the wizard to step 4; an execution failure does not clear
+    # this flag, so retries stay on step 4.
     state.preflight_passed = not errors
     state.error_message = "; ".join(errors) if errors else None
     state.preflight_errors = errors
@@ -914,10 +935,9 @@ async def run_onboarding_preflight(
     state.default_config_exists = default_config_exists
     state.api_only_takeover = docker_api_only
 
-    # Offer the step-2 "Enable Admin API" assist only when an unreachable Admin API is the *sole*
-    # blocker, the Caddyfile can be safely rewritten, and a restart-capable supervisor exists. This
-    # flag is UI-only; enable_admin_api_and_reprobe recomputes every condition before acting.
-    admin_api_only_blocker = bool(errors) and set(field_errors) <= {"admin_api_url"}
+    # Offer the assist only when the unreachable Admin API is the sole blocker, the Caddyfile is safely
+    # rewritable and a restart-capable supervisor exists; enable_admin_api_and_reprobe rechecks all of it.
+    admin_api_only_blocker = bool(errors) and field_errors.keys() <= {"admin_api_url"}
     replaceable = False
     if admin_api_only_blocker and not reachable and admin_url_valid and caddyfile_writable:
         replaceable, _replace_error = await asyncio.to_thread(
@@ -927,6 +947,8 @@ async def run_onboarding_preflight(
         not reachable
         and admin_url_valid
         and admin_api_only_blocker
+        and admin_hostname is not None
+        and _is_loopback_host(admin_hostname)
         and state.mode in _ADMIN_API_ASSIST_MODES
         and caddyfile_writable
         and replaceable
@@ -954,7 +976,7 @@ async def enable_admin_api_and_reprobe(session: AsyncSession) -> OnboardingWizar
     """
     state = await lock_onboarding_state(session)
 
-    # --- Pre-side-effect validation (ValueError -> route DB rollback + danger flash) -------------
+    # Pre-side-effect validation: a ValueError makes the route roll back and flash danger.
     if state.mode not in _ADMIN_API_ASSIST_MODES:
         raise ValueError("Enabling the Admin API is only available for host or existing-config onboarding.")
     if state.status == "completed":
@@ -970,10 +992,7 @@ async def enable_admin_api_and_reprobe(session: AsyncSession) -> OnboardingWizar
             "Caddy restart capability is not configured, so the Admin API cannot be enabled automatically."
         )
 
-    try:
-        normalized_url = normalize_caddy_api_url(state.admin_api_url)
-    except ValueError as exc:
-        raise ValueError(str(exc)) from exc
+    normalized_url = normalize_caddy_api_url(state.admin_api_url)
     parsed = urlsplit(normalized_url)
     if parsed.hostname is None:
         raise ValueError("Caddy Admin API URL must include a host.")
@@ -1003,7 +1022,7 @@ async def enable_admin_api_and_reprobe(session: AsyncSession) -> OnboardingWizar
             caddyfile_path=state.caddyfile_path,
         )
 
-    # --- Side-effect block: everything below is rollback-aware -----------------------------------
+    # Side-effect block: everything below is rollback-aware.
     backup_path: str | None = None
     try:
         backup_path = await asyncio.to_thread(
@@ -1110,7 +1129,7 @@ async def execute_onboarding(
     prepared_default_config = False
 
     # Prepare file system changes before the DB savepoint so each has its own rollback path.
-    if state.mode in _default_config_modes():
+    if state.mode in _DEFAULT_CONFIG_MODES:
         try:
             backup_path = await asyncio.to_thread(
                 _prepare_default_config_sync,
@@ -1122,7 +1141,6 @@ async def execute_onboarding(
             if backup_path is not None:
                 state.backup_path = backup_path
                 await save_onboarding_state(session, state)
-                await session.flush()
         except (ValueError, OSError) as exc:
             logger.warning("Default config preparation failed: %s", exc)
             return await _mark_onboarding_failed(

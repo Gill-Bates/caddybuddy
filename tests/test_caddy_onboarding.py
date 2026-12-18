@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import tempfile
@@ -14,7 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import event
+from sqlalchemy import event, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -23,7 +25,6 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv(
     {
         "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_ADMIN_PASSWORD": "unit-test-password",
     }
 )
 
@@ -31,6 +32,7 @@ from app.config.settings import get_settings
 from app.models.base import Base
 from app.services.caddy_onboarding import (
     OnboardingWizardState,
+    _atomic_write_text,
     _enable_admin_in_caddyfile_sync,
     _prepare_default_config_sync,
     _render_default_config,
@@ -661,7 +663,7 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
     async def _run_assist_preflight(self, *, mode="host", control_mode="systemd",
                                     probe=(False, None, False, None),
                                     inspect=(True, True, None), replaceable=(True, None),
-                                    acme_email="admin@example.com"):
+                                    acme_email="admin@example.com", admin_api_url="http://localhost:2019"):
         async with self.session_factory() as session:
             await start_onboarding(session, mode=mode)
             with (
@@ -674,7 +676,7 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
                 get_settings.cache_clear()
                 state = await run_onboarding_preflight(
                     session,
-                    admin_api_url="http://localhost:2019",
+                    admin_api_url=admin_api_url,
                     acme_email=acme_email,
                     caddyfile_path="/etc/caddy/Caddyfile",
                 )
@@ -684,6 +686,10 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_assist_available_when_api_is_sole_blocker(self) -> None:
         state = await self._run_assist_preflight()
         self.assertTrue(state.admin_api_assist_available)
+
+    async def test_assist_unavailable_for_non_loopback_admin_host(self) -> None:
+        state = await self._run_assist_preflight(admin_api_url="http://192.168.1.10:2019")
+        self.assertFalse(state.admin_api_assist_available)
 
     async def test_assist_unavailable_when_control_mode_disabled(self) -> None:
         state = await self._run_assist_preflight(control_mode="disabled")
@@ -1299,6 +1305,64 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             _render_default_config(template, acme_email="", admin_api_url="http://localhost:2019")
 
+    def test_atomic_write_fsyncs_parent_directory_after_replace(self) -> None:
+        target = Path(self._temp_dir.name) / "Caddyfile"
+        target.write_text("old\n", encoding="utf-8")
+        real_fsync = os.fsync
+        fsynced_directories: list[bool] = []
+
+        def recording_fsync(fd: int) -> None:
+            fsynced_directories.append(Path(f"/proc/self/fd/{fd}").is_dir())
+            real_fsync(fd)
+
+        with patch("app.services.caddy_onboarding.os.fsync", side_effect=recording_fsync):
+            _atomic_write_text(target, "new\n", mode=0o640)
+
+        self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(fsynced_directories, [False, True])
+
+    def test_atomic_write_tolerates_directory_fsync_failure(self) -> None:
+        target = Path(self._temp_dir.name) / "Caddyfile"
+        real_fsync = os.fsync
+
+        def failing_directory_fsync(fd: int) -> None:
+            if Path(f"/proc/self/fd/{fd}").is_dir():
+                raise OSError("fsync not supported")
+            real_fsync(fd)
+
+        with (
+            patch("app.services.caddy_onboarding.os.fsync", side_effect=failing_directory_fsync),
+            self.assertLogs("app.services.caddy_onboarding", level="WARNING"),
+        ):
+            _atomic_write_text(target, "new\n")
+
+        self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+        self.assertEqual(
+            [path.name for path in Path(self._temp_dir.name).iterdir() if "caddybuddy-" in path.name],
+            [],
+        )
+
+    def test_atomic_write_falls_back_in_place_on_mount_point_errors(self) -> None:
+        for code in (errno.EBUSY, errno.EACCES):
+            with self.subTest(errno=errno.errorcode[code]):
+                target = Path(self._temp_dir.name) / "Caddyfile"
+                target.write_text("old\n", encoding="utf-8")
+                with patch.object(Path, "replace", side_effect=OSError(code, "simulated")):
+                    _atomic_write_text(target, "new\n")
+                self.assertEqual(target.read_text(encoding="utf-8"), "new\n")
+                self.assertEqual(
+                    [p.name for p in Path(self._temp_dir.name).iterdir() if "caddybuddy-" in p.name],
+                    [],
+                )
+
+    def test_atomic_write_does_not_fall_back_on_other_errors(self) -> None:
+        target = Path(self._temp_dir.name) / "Caddyfile"
+        target.write_text("old\n", encoding="utf-8")
+        with patch.object(Path, "replace", side_effect=OSError(errno.EIO, "disk")), self.assertRaises(OSError):
+            _atomic_write_text(target, "new\n")
+        self.assertEqual(target.read_text(encoding="utf-8"), "old\n")
+
     def test_bundled_default_caddyfile_uses_central_runtime_log(self) -> None:
         bundled = (Path(__file__).resolve().parents[1] / "Caddyfile").read_text(encoding="utf-8")
 
@@ -1339,30 +1403,19 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError, "exclusive Caddy configuration manager"):
                 await execute_onboarding(session, exclusive_manager_confirmed=False)
 
-    async def test_lock_onboarding_state_uses_begin_immediate_for_sqlite(self) -> None:
-        class FakeSession:
-            def __init__(self) -> None:
-                self._bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-                self.execute = AsyncMock()
-                self.get = AsyncMock(return_value=None)
+    async def test_lock_onboarding_state_takes_write_lock_after_prior_read(self) -> None:
+        async with self.session_factory() as session:
+            await session.execute(text("SELECT 1"))
+            self.assertTrue(session.in_transaction())
+            state = await lock_onboarding_state(session)
+            raw_connection = await (await session.connection()).get_raw_connection()
 
-            def get_bind(self):
-                return self._bind
-
-            def in_transaction(self) -> bool:
-                return False
-
-        session = FakeSession()
-
-        state = await lock_onboarding_state(session)
-
-        self.assertEqual(state.status, "not_started")
-        session.execute.assert_awaited_once()
-        session.get.assert_awaited_once_with(
-            unittest.mock.ANY,
-            unittest.mock.ANY,
-            with_for_update=True,
-        )
+            self.assertEqual(state.status, "not_started")
+            self.assertTrue(raw_connection.driver_connection.in_transaction)
+            async with self.session_factory() as competitor:
+                await competitor.execute(text("PRAGMA busy_timeout=0"))
+                with self.assertRaises(OperationalError):
+                    await competitor.execute(text("BEGIN IMMEDIATE"))
 
 
 if __name__ == "__main__":

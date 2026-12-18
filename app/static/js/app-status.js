@@ -56,6 +56,8 @@
         }
     };
 
+    App.fetchWithTimeout = fetchWithTimeout;
+
     App.initializeDashboardStatus = () => {
         const badge = document.getElementById("caddy-status-badge");
         const statusDot = document.getElementById("caddy-status-dot");
@@ -250,6 +252,7 @@
             return;
         }
 
+        const registerForm = registerBtn instanceof HTMLElement ? registerBtn.closest("form") : null;
         statusEl.setAttribute("aria-live", "polite");
         statusEl.setAttribute("aria-atomic", "true");
         statusHintEl.setAttribute("aria-live", "polite");
@@ -286,6 +289,7 @@
         };
 
         const updateStatusUI = (data) => {
+            registerForm?.classList.toggle("d-none", !data.masked_email);
             if (!data.masked_email) {
                 setStatusBadge(statusEl, "bg-warning text-dark", "Not configured");
                 statusHintEl.textContent = "Configure an SSL Labs email in the Settings page to enable scans.";
@@ -471,6 +475,10 @@
             refreshBtn.addEventListener("click", refreshStatus);
         }
 
+        document.addEventListener("caddybuddy:ssllabs-email-saved", () => {
+            void fetchStatus();
+        });
+
         if (statusEl.dataset.ssllabsPreloaded === "true") {
             // Server already rendered the status badge; no need for an initial fetch.
             return;
@@ -497,23 +505,10 @@
         confirmedInput.value = "false";
 
         form.addEventListener("submit", (event) => {
-            if (button.dataset.requiresConfirmation !== "true") {
-                return;
+            // The shared confirmation modal has already been accepted when the form submits.
+            if (button.dataset.requiresConfirmation === "true") {
+                confirmedInput.value = "true";
             }
-
-            if (confirmedInput.value === "true") {
-                return;
-            }
-
-            event.preventDefault();
-
-            const accepted = window.confirm(button.dataset.confirm || "Restart Caddy to repair certificate storage?");
-            if (!accepted) {
-                return;
-            }
-
-            confirmedInput.value = "true";
-            form.requestSubmit(button);
         });
     };
 
@@ -591,7 +586,7 @@
                         }
                     }
                 } catch {
-                    // Fall through to the legacy single-domain attribute.
+                    // Fall through to the single-domain attribute.
                 }
             }
 
@@ -818,6 +813,8 @@
                                 let confirmMsg = `Trigger certificate renewal for ${siteName}? Caddy will request a new certificate if the current one is within the renewal window.`;
                                 if (renewal.mode === "restart_repair") {
                                     confirmMsg = `Trigger certificate renewal for ${siteName}? This requires a full Caddy restart to repair local artifacts.`;
+                                } else if (renewal.mode === "acquisition_sync") {
+                                    confirmMsg = `Request certificate for ${siteName}? Caddy will attempt to obtain a new certificate for this domain.`;
                                 }
                                 btn.dataset.confirm = confirmMsg;
                                 
@@ -910,6 +907,7 @@
     App.initializeSiteConfigForms?.();
     App.initializeSiteFormModal?.();
     App.initializeSitesSearch?.();
+    App.initializeSiteActionHints?.();
     App.initializeCaddyfileForms?.();
     App.initializeValidateButtons?.();
     App.initializeDashboardStatus?.();

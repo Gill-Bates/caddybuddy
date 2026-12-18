@@ -8,10 +8,6 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import re
 import tempfile
 import time
 import unittest
@@ -24,19 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config.limiter import limiter
 from app.config.settings import get_settings
 from app.utils.hidden_captcha import CaptchaOutcome
-from tests.env_overrides import ModuleEnv
+from tests.env_overrides import ModuleEnv, clear_auth_key_caches
 
 _ENV = ModuleEnv()
 
 from fastapi.testclient import TestClient
 
-import app.services.auth as auth_module
 from app.models.base import Base
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.routers.ui.auth import router as auth_router
 from app.services.auth import auth_service
-from tests.ui_test_app import build_ui_test_app
+from tests.totp_oracle import totp_code
+from tests.ui_test_app import build_ui_test_app, extract_csrf_token
 
 _USERNAME = "admin"
 _PASSWORD = "Password123!"
@@ -44,20 +40,7 @@ _PASSWORD = "Password123!"
 
 def tearDownModule() -> None:
     _ENV.restore()
-    _clear_key_caches()
-
-
-def _clear_key_caches() -> None:
-    auth_module._password_pepper_bytes.cache_clear()
-    auth_module._otp_fernet.cache_clear()
-    auth_module._recovery_code_key.cache_clear()
-
-
-def _totp_code(secret: str, counter: int) -> str:
-    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
-    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
-    offset = digest[-1] & 0x0F
-    return str((int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF) % 1_000_000).zfill(6)
+    clear_auth_key_caches()
 
 
 class _FixedClock:
@@ -75,7 +58,7 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         _ENV.apply()
-        _clear_key_caches()
+        clear_auth_key_caches()
 
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "otp.db"
@@ -104,7 +87,7 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
         await self.engine.dispose()
         self._temp_dir.cleanup()
         get_settings.cache_clear()
-        _clear_key_caches()
+        clear_auth_key_caches()
 
     async def _load_user(self, session: AsyncSession) -> User:
         user = await user_repository.get_by_id(session, self.user_id)
@@ -124,7 +107,7 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(auth_service.pending_otp_secret(user), secret)
             self.assertNotEqual(user.otp_secret, secret, "OTP secret must be encrypted at rest.")
             recovery_codes = await auth_service.confirm_otp_enrollment(
-                session, user, _totp_code(secret, self.clock.counter)
+                session, user, totp_code(secret, self.clock.counter)
             )
             await session.commit()
         self.assertIsNotNone(recovery_codes)
@@ -147,7 +130,7 @@ class OtpFlowIntegrationTests(_OtpDatabaseTestCase):
 
         async with self.session_factory() as session:
             user = await self._load_user(session)
-            stale_code = _totp_code(secret, self.clock.counter - 1)
+            stale_code = totp_code(secret, self.clock.counter - 1)
             self.assertIsNone(await auth_service.confirm_otp_enrollment(session, user, stale_code))
             await session.commit()
 
@@ -160,10 +143,10 @@ class OtpFlowIntegrationTests(_OtpDatabaseTestCase):
         secret, _recovery_codes = await self._enroll()
 
         # The confirmation already consumed the current step.
-        self.assertIsNone(await self._verify(_totp_code(secret, self.clock.counter)))
+        self.assertIsNone(await self._verify(totp_code(secret, self.clock.counter)))
 
         self.clock.counter += 1
-        next_code = _totp_code(secret, self.clock.counter)
+        next_code = totp_code(secret, self.clock.counter)
         self.assertEqual(await self._verify(next_code), "totp")
         self.assertIsNone(await self._verify(next_code))
 
@@ -195,7 +178,7 @@ class OtpFlowIntegrationTests(_OtpDatabaseTestCase):
             self.assertIsNone(user.otp_last_verified_counter)
 
         self.clock.counter += 1
-        self.assertIsNone(await self._verify(_totp_code(secret, self.clock.counter)))
+        self.assertIsNone(await self._verify(totp_code(secret, self.clock.counter)))
         self.assertIsNone(await self._verify(recovery_codes[0]))
 
 
@@ -224,13 +207,6 @@ class OtpLoginIntegrationTests(_OtpDatabaseTestCase):
         app = build_ui_test_app(auth_router, session_override=_session_override, stub_routes=[])
         return TestClient(app)
 
-    @staticmethod
-    def _csrf_token(html: str) -> str:
-        match = re.search(r'name="csrf_token" value="([^"]+)"', html)
-        if match is None:
-            raise AssertionError("csrf_token input not found")
-        return match.group(1)
-
     def _submit_password(self, client: TestClient):
         login_page = client.get("/login")
         return client.post(
@@ -239,7 +215,7 @@ class OtpLoginIntegrationTests(_OtpDatabaseTestCase):
                 "username": _USERNAME,
                 "password": _PASSWORD,
                 "next": "/sites",
-                "csrf_token": self._csrf_token(login_page.text),
+                "csrf_token": extract_csrf_token(login_page.text),
             },
             follow_redirects=False,
         )
@@ -249,14 +225,14 @@ class OtpLoginIntegrationTests(_OtpDatabaseTestCase):
         self.assertEqual(otp_page.status_code, 200)
         return client.post(
             "/login/otp",
-            data={"code": code, "csrf_token": self._csrf_token(otp_page.text)},
+            data={"code": code, "csrf_token": extract_csrf_token(otp_page.text)},
             follow_redirects=False,
         )
 
     async def test_login_requires_fresh_second_factor(self) -> None:
         secret, recovery_codes = await self._enroll()
         self.clock.counter += 1
-        code = _totp_code(secret, self.clock.counter)
+        code = totp_code(secret, self.clock.counter)
 
         with self._build_client() as client:
             password_step = self._submit_password(client)

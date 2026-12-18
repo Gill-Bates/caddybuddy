@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
-from app.config.limiter import limiter, update_rate_limit_enabled
+from app.config.limiter import rate_limit, update_rate_limit_enabled
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import (
@@ -23,6 +23,7 @@ from app.dependencies.web import (
     redirect_to,
     render_template,
 )
+from app.repositories.sites import site_repository
 from app.repositories.users import user_repository
 from app.services.auth import (
     PASSWORD_MAX_LENGTH,
@@ -32,18 +33,23 @@ from app.services.auth import (
     auth_service,
 )
 from app.services.caddy_onboarding import reset_onboarding_state
+from app.services.caddyfile_manager import validate_and_deploy_full_caddyfile
 from app.services.passkeys import (
     MAX_PASSKEYS_PER_USER,
     parse_transports,
     passkey_service,
 )
 from app.services.runtime_settings import (
+    MAINTENANCE_PAGE_MAX_LENGTH,
     SSLLABS_RETENTION_DAY_VALUES,
     get_caddy_config,
+    get_maintenance_page_html,
     get_rate_limit_enabled,
     get_ssllabs_email,
     get_ssllabs_history_retention_days,
+    sanitize_maintenance_page_html,
     set_caddy_config,
+    set_maintenance_page_html,
     set_rate_limit_enabled,
     set_ssllabs_email,
     set_ssllabs_history_retention_days,
@@ -54,10 +60,16 @@ from app.services.ssllabs import (
     register_email_with_ssllabs,
     ssllabs_service,
 )
+from app.utils.caddyfile import render_maintenance_page_html
 from app.utils.otp import provisioning_qr_data_url
 from app.utils.ssllabs import mask_email
 
-from ._common import require_admin, require_onboarding_completed, validated_csrf_form
+from ._common import (
+    admin_or_denial,
+    parse_checkbox,
+    require_onboarding_completed,
+    validated_csrf_form,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -87,17 +99,14 @@ def _settings_response(
     return response
 
 
-@router.post("/settings/onboarding/restart", response_class=HTMLResponse)
-@limiter.limit("5/minute")
+@router.post("/settings/onboarding/restart", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def restart_onboarding_wizard(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     await validated_csrf_form(request)
     await reset_onboarding_state(session)
@@ -114,9 +123,9 @@ async def settings_page(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session)
+    if isinstance(current_user, Response):
+        return current_user
 
     onboarding_redirect = await require_onboarding_completed(session)
     if onboarding_redirect is not None:
@@ -127,6 +136,7 @@ async def settings_page(
     ssllabs_email = await get_ssllabs_email(session)
     masked_email = mask_email(ssllabs_email) if ssllabs_email else None
     ssllabs_retention_days = await get_ssllabs_history_retention_days(session)
+    maintenance_page_html = await get_maintenance_page_html(session)
     passkeys = [
         {
             "id": passkey.id,
@@ -155,6 +165,8 @@ async def settings_page(
         "caddy_api_url": caddy_config.admin_url,
         "caddyfile_path": caddy_config.caddyfile_path_str,
         "rate_limit_enabled": rate_limit_enabled,
+        "maintenance_page_html": maintenance_page_html,
+        "maintenance_page_max_length": MAINTENANCE_PAGE_MAX_LENGTH,
         "ssllabs_email": ssllabs_email,
         "ssllabs_masked_email": masked_email,
         "ssllabs_is_registered": ssllabs_is_registered,
@@ -201,15 +213,14 @@ def _two_factor_setup_response(
     return response
 
 
-@router.post("/settings/two-factor/enable", response_class=HTMLResponse)
-@limiter.limit("5/minute")
+@router.post("/settings/two-factor/enable", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def begin_two_factor_setup(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session)
+    if isinstance(current_user, Response):
+        return current_user
     form = await validated_csrf_form(request)
     if not await auth_service.verify_password(str(form.get("current_password", "")), current_user.password_hash):
         return _settings_response(request, success=False, message="Current password is incorrect.", status_code=400)
@@ -225,21 +236,20 @@ async def two_factor_setup_page(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session)
+    if isinstance(current_user, Response):
+        return current_user
     return _two_factor_setup_response(request, current_user)
 
 
-@router.post("/settings/two-factor/confirm", response_class=HTMLResponse)
-@limiter.limit("5/minute")
+@router.post("/settings/two-factor/confirm", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def confirm_two_factor_setup(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session)
+    if isinstance(current_user, Response):
+        return current_user
     form = await validated_csrf_form(request)
     recovery_codes = await auth_service.confirm_otp_enrollment(session, current_user, str(form.get("code", "")))
     if recovery_codes is None:
@@ -261,15 +271,14 @@ async def confirm_two_factor_setup(
     return response
 
 
-@router.post("/settings/two-factor/disable", response_class=HTMLResponse)
-@limiter.limit("5/minute")
+@router.post("/settings/two-factor/disable", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def disable_two_factor(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session)
+    if isinstance(current_user, Response):
+        return current_user
     form = await validated_csrf_form(request)
     if not await auth_service.verify_password(str(form.get("current_password", "")), current_user.password_hash):
         return _settings_response(request, success=False, message="Current password is incorrect.", status_code=400)
@@ -280,8 +289,7 @@ async def disable_two_factor(
     return _settings_response(request, success=True, message="Two-factor authentication disabled.")
 
 
-@router.post("/settings/passkeys/{passkey_id}/delete", response_class=HTMLResponse)
-@limiter.limit("10/minute")
+@router.post("/settings/passkeys/{passkey_id}/delete", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def delete_passkey(
     request: Request,
     passkey_id: int,
@@ -292,11 +300,9 @@ async def delete_passkey(
     Deleting the last passkey is allowed: password sign-in (plus any configured
     second factor) always remains available, so this cannot lock the account out.
     """
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     form = await validated_csrf_form(request)
     if not await auth_service.verify_password(str(form.get("current_password", "")), current_user.password_hash):
@@ -309,22 +315,19 @@ async def delete_passkey(
     return _settings_response(request, success=True, message="Passkey removed.")
 
 
-@router.post("/settings/caddy", response_class=HTMLResponse)
-@limiter.limit("10/minute")
+@router.post("/settings/caddy", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_caddy_settings(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     form = await validated_csrf_form(request)
     caddy_api_url = form.get("caddy_api_url", "")
     caddyfile_path = form.get("caddyfile_path", "")
-    rate_limit_enabled = form.get("rate_limit_enabled") == "on"
+    rate_limit_enabled = parse_checkbox(form.get("rate_limit_enabled"))
 
     try:
         await set_caddy_config(
@@ -337,11 +340,6 @@ async def update_caddy_settings(
         return _settings_response(request, success=False, message=str(exc), status_code=400)
 
     await session.commit()
-    # Deferred to a background task: slowapi's limiter decorator reads
-    # `limiter.enabled` again after this handler returns (to decide whether to
-    # inject rate-limit headers). Toggling the shared flag synchronously here
-    # would flip that second read mid-flight and crash with UnboundLocalError
-    # when this request itself was let through while disabled.
     return _settings_response(
         request,
         success=True,
@@ -350,17 +348,82 @@ async def update_caddy_settings(
     )
 
 
-@router.post("/settings/ssllabs", response_class=HTMLResponse)
-@limiter.limit("10/minute")
+@router.post("/settings/maintenance-page", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
+async def update_maintenance_page(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
+
+    form = await validated_csrf_form(request)
+    try:
+        await set_maintenance_page_html(session, str(form.get("maintenance_page_html", "")))
+    except ValueError as exc:
+        return _settings_response(request, success=False, message=str(exc), status_code=400)
+
+    # Stopped sites embed the page in the Caddy config, so they must be redeployed.
+    sites = await site_repository.list_all(session, enabled_only=True)
+    if any(site.maintenance_mode for site in sites):
+        try:
+            success, deploy_message = await validate_and_deploy_full_caddyfile(session)
+        except Exception:
+            await session.rollback()
+            logger.exception("Deployment raised unexpectedly after maintenance page update")
+            return _settings_response(
+                request,
+                success=False,
+                message="Maintenance page was not saved: deployment failed unexpectedly.",
+                status_code=500,
+            )
+        if not success:
+            await session.rollback()
+            return _settings_response(
+                request,
+                success=False,
+                message=f"Maintenance page was not saved: {deploy_message}",
+                status_code=502,
+            )
+
+    await session.commit()
+    return _settings_response(request, success=True, message="Maintenance page saved.")
+
+
+@router.post("/settings/maintenance-page/preview", response_class=HTMLResponse, dependencies=[Depends(rate_limit('20/minute'))])
+async def preview_maintenance_page(
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+):
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
+
+    form = await validated_csrf_form(request)
+    try:
+        sanitized = sanitize_maintenance_page_html(str(form.get("maintenance_page_html", "")))
+    except ValueError as exc:
+        return JSONResponse({"success": False, "message": str(exc)}, status_code=400)
+
+    response = HTMLResponse(render_maintenance_page_html(sanitized))
+    # Own policy for the sanitized admin preview iframe: inline `style` attributes and same-origin
+    # embedding would be blocked by the app-wide headers, which SecurityHeadersMiddleware skips when set.
+    response.headers["content-security-policy"] = (
+        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'"
+    )
+    response.headers["x-frame-options"] = "SAMEORIGIN"
+    response.headers["cache-control"] = "no-store"
+    return response
+
+
+@router.post("/settings/ssllabs", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_ssllabs_settings(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     form = await validated_csrf_form(request)
     ssllabs_email = str(form.get("ssllabs_email", ""))
@@ -402,17 +465,14 @@ async def update_ssllabs_settings(
     return _settings_response(request, success=True, message="SSL Labs email removed.")
 
 
-@router.post("/settings/ssllabs-retention", response_class=HTMLResponse)
-@limiter.limit("20/minute")
+@router.post("/settings/ssllabs-retention", response_class=HTMLResponse, dependencies=[Depends(rate_limit('20/minute'))])
 async def update_ssllabs_retention(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     form = await validated_csrf_form(request)
     raw_value = str(form.get("retention_days", "")).strip()
@@ -433,17 +493,14 @@ async def update_ssllabs_retention(
     return _settings_response(request, success=True, message=f"SSL Labs history retention set to {retention_label}.")
 
 
-@router.post("/settings/change-password", response_class=HTMLResponse)
-@limiter.limit("5/minute")
+@router.post("/settings/change-password", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def change_password(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
     form = await validated_csrf_form(request)
     current_password = str(form.get("current_password", ""))
@@ -474,18 +531,16 @@ async def change_password(
     return _settings_response(request, success=True, message="Password changed successfully.")
 
 
-@router.post("/settings/register-ssllabs", response_class=HTMLResponse)
-@limiter.limit("3/hour")
+@router.post("/settings/register-ssllabs", response_class=HTMLResponse, dependencies=[Depends(rate_limit('3/hour'))])
 async def register_ssllabs_email(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
 ):
-    current_user = await require_admin(request, session)
-    if current_user is None:
-        if _expects_json_response(request):
-            return JSONResponse({"success": False, "message": "Authentication required."}, status_code=401)
-        return redirect_to("/login")
+    current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
+    if isinstance(current_user, Response):
+        return current_user
 
+    await validated_csrf_form(request)
     settings = get_settings()
     email = await get_ssllabs_email(session)
 

@@ -40,8 +40,9 @@
     --cb-neutral: #64748b;
 
     /* ── Form focus tokens ───────────────────────────────────────────── */
-    /* Static fallbacks equal the color-mix() results below for --cb-accent. */
-    --cb-focus-border: #6fada8;
+    /* Static fallback equals the color-mix() result below for --cb-accent. */
+    /* The accent itself: the former 40% tint was 2.56:1 on white, below the 3:1 of SC 1.4.11. */
+    --cb-focus-border: var(--cb-accent);
     --cb-focus-ring: rgba(15, 118, 110, 0.16);
 
     /* ── Shadow tokens ───────────────────────────────────────────────── */
@@ -96,10 +97,10 @@
     --cb-table-toolbar-size: 2.125rem;
     --cb-table-cell-padding-block: 0.375rem;
     --cb-table-action-gap: 0.375rem;
-    --cb-sites-table-min-width: 48rem;
+    --cb-sites-table-min-width: 51rem;
     --cb-sites-site-column-width: clamp(12rem, 24%, 15rem);
     --cb-sites-certificate-column-width: 15rem;
-    --cb-sites-actions-column-width: 9.75rem;
+    --cb-sites-actions-column-width: 12.875rem;
 
     /* ── Z-index scale ───────────────────────────────────────────────── */
     --cb-z-backdrop: 1029;
@@ -123,14 +124,14 @@
 
 @supports (color: color-mix(in srgb, black 50%, white 50%)) {
     :root {
-        --cb-focus-border: color-mix(in srgb, var(--cb-accent) 60%, white 40%);
         --cb-focus-ring: color-mix(in srgb, var(--cb-accent) 16%, transparent);
     }
 }
 
 html,
 body {
-    min-height: 100dvh;
+    min-height: 100vh;
+    min-height: 100svh;
     margin: 0;
     overflow-x: hidden;
     font-family: "Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
@@ -138,9 +139,8 @@ body {
     color: var(--cb-text);
 }
 
-/* Page backdrop is painted once on the root; body must be explicitly
-   transparent (Bootstrap reboot paints it with --bs-body-bg) so the gradient
-   shows through without being rasterised twice. */
+/* Body stays transparent (Bootstrap reboot paints --bs-body-bg) so the root
+   gradient shows through without being rasterised twice. */
 html {
     background:
         radial-gradient(circle at top left, rgba(15, 118, 110, 0.12), transparent 26%),
@@ -201,10 +201,12 @@ body.app-body--menu-open .app-sidebar {
 
 .app-shell {
     display: grid;
-    min-height: 100dvh;
+    min-height: 100vh;
+    min-height: 100svh;
     overflow-x: hidden;
     grid-template-columns: var(--cb-sidebar-width) minmax(0, 1fr);
-    grid-template-rows: minmax(100dvh, auto);
+    grid-template-rows: minmax(100vh, auto);
+    grid-template-rows: minmax(100svh, auto);
 }
 
 .app-shell--public {
@@ -295,9 +297,8 @@ body.app-body--menu-open .app-sidebar {
     border-radius: 0.95rem;
     min-block-size: var(--cb-sidebar-link-block);
     padding: 0.85rem 1rem;
-    /* Inactive nav label over the teal gradient end sits at ~3.9:1 at 0.78;
-       0.92 clears AA without losing the active/inactive distinction (active
-       links also gain a background highlight). */
+    /* ~3.9:1 at 0.78 over the teal gradient end; 0.92 clears AA, and active links
+       keep a background highlight to stay distinct. */
     color: rgba(248, 250, 252, 0.92);
     font-weight: 600;
     line-height: 1.2;
@@ -348,12 +349,22 @@ body.app-body--menu-open .app-sidebar {
 
 
 
+.app-sidebar :focus-visible {
+    /* The accent-tinted default ring is ~1.5:1 on the teal end of the sidebar gradient. */
+    outline: 3px solid #fff;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 0.25rem rgba(15, 23, 42, 0.55);
+}
 .sidebar-user {
     display: flex;
     gap: 0.9rem;
     align-items: center;
 }
 
+.app-sidebar .sidebar-user__role {
+    /* Bootstrap's body-secondary grey is ~2.5:1 on the teal end of the gradient; white gives ~4.8:1. */
+    color: #fff;
+}
 .sidebar-user__avatar {
     width: 2.5rem;
     height: 2.5rem;
@@ -377,7 +388,8 @@ body.app-body--menu-open .app-sidebar {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    min-height: 100dvh;
+    min-height: 100vh;
+    min-height: 100svh;
     background:
         linear-gradient(180deg, rgba(255, 255, 255, 0.3), rgba(255, 255, 255, 0)),
         linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04));
@@ -500,15 +512,13 @@ body.app-body--menu-open .app-sidebar {
     margin-inline: auto;
 }
 
-/* Toasts are anchored to the bottom of the viewport, not the top. Top-right put
-   them straight over .app-page__header — covering (and blocking clicks on) the
-   dashboard status pill and the page action buttons — and over the fixed
-   .mobile-topbar between 576px and 991.98px. The bottom edge carries only the
-   footer, and on touch devices it is the easier corner to reach. */
+/* Anchored at the bottom so toasts do not cover the page header actions or the
+   fixed mobile topbar. */
 .app-toast-stack {
     z-index: var(--cb-z-toast);
     display: grid;
     gap: 0.75rem;
+    /* !important beats Bootstrap's bottom-0/end-0 utilities on the stack container. */
     bottom: max(1rem, env(safe-area-inset-bottom)) !important;
     right: max(1rem, env(safe-area-inset-right)) !important;
     max-width: min(100vw - 1.5rem, 24rem);
@@ -520,9 +530,8 @@ body.app-body--menu-open .app-sidebar {
     margin-bottom: 0;
 }
 
-/* Off-screen rest position. App.setToastExitOffset sets the exact distance per
-   toast; the fallback (before JS runs) clears the stack inset, the p-3 padding
-   and the shadow. */
+/* Off-screen rest position; App.setToastExitOffset sets the exact distance, and the
+   pre-JS fallback clears the stack inset, the p-3 padding and the shadow. */
 .app-toast-stack .toast.toast-slide {
     display: block;
     width: 100%;
@@ -536,10 +545,8 @@ body.app-body--menu-open .app-sidebar {
     padding-inline-end: 0.25rem;
 }
 
-/* The slide is driven by .is-entered (see App.initializeAutoDismissToasts), not
-   by Bootstrap's Toast plugin: it sets .show and .showing together at the start
-   of both its show and hide sequence, and .showing makes the toast transparent,
-   so a slide keyed off those classes was never visible. */
+/* Driven by .is-entered (App.initializeAutoDismissToasts): Bootstrap's .showing makes
+   the toast transparent during show and hide, which would hide the slide. */
 .app-toast-stack .toast.toast-slide.is-entered {
     transform: translate3d(0, 0, 0);
 }
@@ -553,6 +560,7 @@ body.app-body--menu-open .app-sidebar {
 
 @media (max-width: 575.98px) {
     .app-toast-stack {
+        /* !important beats Bootstrap's bottom-0/end-0 utilities, as in the base rule. */
         bottom: max(0.75rem, env(safe-area-inset-bottom)) !important;
         left: max(0.75rem, env(safe-area-inset-left)) !important;
         right: max(0.75rem, env(safe-area-inset-right)) !important;
@@ -563,12 +571,8 @@ body.app-body--menu-open .app-sidebar {
     }
 }
 
-/* A full-width toast has no free edge to slide in from horizontally, so it rises
-   from the bottom instead. Kept in its own query so the reduced-motion rule
-   above is not overridden by source order. The toast's own height only clears
-   the bottom one of a stack, so the per-toast --cb-toast-exit-y carries the
-   distance from each toast to below the viewport; until JS sets it, a full
-   viewport height clears every toast in the stack. */
+/* Full-width toasts rise from the bottom; own query so source order keeps the reduced-motion
+   rule. The per-toast --cb-toast-exit-y clears the stack (100vh until JS sets it). */
 @media (max-width: 575.98px) and (prefers-reduced-motion: no-preference) {
 
     .app-toast-stack .toast.toast-slide {
@@ -630,10 +634,8 @@ body.app-body--menu-open .app-sidebar {
     --bs-gutter-x: 1rem;
     --bs-gutter-y: 1rem;
     margin-inline: 0;
-    /* Grid item of the .app-page grid: without min-width:0 its automatic
-       minimum is min-content, so wide scrollable children (the Caddyfile
-       editor, the sites table) blow the layout past the viewport and get
-       clipped by the shell's overflow-x:hidden instead of scrolling. */
+    /* min-width:0 keeps wide scrollable children (Caddyfile editor, sites table)
+       from overflowing the grid past the viewport. */
     min-width: 0;
 }
 
@@ -689,25 +691,13 @@ body.app-body--menu-open .app-sidebar {
 
 .status-dot--online {
     background: #10b981;
-    animation: pulse-dot 2s ease-in-out infinite;
 }
-
-@keyframes pulse-dot {
-
-    0%,
-    100% {
-        opacity: 1;
-        transform: scale(1);
-    }
-
-    50% {
-        opacity: 0.6;
-        transform: scale(1.15);
-    }
-}
-
 .status-dot--offline {
     background: var(--cb-danger-dot);
+}
+
+.status-dot--maintenance {
+    background: var(--cb-warning);
 }
 
 .version-badge {
@@ -905,6 +895,7 @@ body.app-body--menu-open .app-sidebar {
 .auth-form__control:focus {
     border-color: var(--cb-focus-border);
     box-shadow: 0 0 0 0.25rem var(--cb-focus-ring);
+    outline: 2px solid transparent;
 }
 
 .app-page--narrow {
@@ -931,7 +922,7 @@ body.app-body--menu-open .app-sidebar {
 
 .setup-check {
     font-size: 0.85rem;
-    color: var(--cb-text-secondary, #6c757d);
+    color: var(--cb-muted);
     padding: 0.15rem 0 0.15rem 1.5rem;
     position: relative;
     transition: color 0.15s;
@@ -941,7 +932,7 @@ body.app-body--menu-open .app-sidebar {
     content: "○";
     position: absolute;
     left: 0;
-    color: var(--cb-text-secondary, #6c757d);
+    color: var(--cb-muted);
 }
 
 .setup-check--pass {
@@ -1114,6 +1105,13 @@ body.app-body--menu-open .app-sidebar {
     gap: 1rem;
 }
 
+.cb-onboarding-wizard__counter {
+    display: none;
+    margin: 0 0 0.5rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--bs-secondary-color);
+}
 .cb-onboarding-wizard__steps {
     display: flex;
     gap: 0.85rem;
@@ -1300,7 +1298,7 @@ body.app-body--menu-open .app-sidebar {
     color: var(--cb-success);
     text-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
     pointer-events: none;
-    z-index: 9999;
+    z-index: var(--cb-z-toast);
     opacity: 1;
     transition: opacity 0.6s ease 1.6s;
     white-space: nowrap;
@@ -1397,9 +1395,8 @@ body.app-body--menu-open .app-sidebar {
     background: rgba(245, 158, 11, 0.12);
 }
 
-/* Step-1 decision cards: each option carries a title + short explanation so the user is
- * not guessing what an option means. Two groups stack vertically (where Caddy runs, then
- * what to start from), each laid out as responsive cards. */
+/* Step-1 decision cards: title plus short explanation per option; the two groups
+ * (where Caddy runs, what to start from) stack vertically. */
 .cb-choice-group {
     border: 0;
     margin: 0;
@@ -1477,16 +1474,8 @@ body.app-body--menu-open .app-sidebar {
     touch-action: pan-y pinch-zoom;
 }
 
-/*
- * Render only the active step. The JS toggles the [hidden] attribute on the
- * non-active panels, so the track is a simple single-column container.
- *
- * Do NOT lay the panels out side by side and slide them with translateX:
- * because the inactive panels are display:none (hidden), the visible panel
- * always sits at offset 0, so translateX(-100%/-200%) pushes it off-screen and
- * blanks the viewport (showing only the page gradient). That regression made
- * step 2 / preflight render nothing and broke reload-safety.
- */
+/* Only the active step renders: inactive panels are display:none, so sliding the
+ * track with translateX would push the visible panel off-screen and blank the view. */
 .cb-onboarding-wizard.is-enhanced .cb-onboarding-wizard__track {
     display: block;
 }
@@ -1562,9 +1551,8 @@ body.app-body--menu-open .app-sidebar {
 }
 
 .table-active>* {
-    /* Bootstrap 5.3 fills cells via box-shadow using --bs-table-bg-state;
-       the legacy --bs-table-accent-bg is kept only as a fallback. Set both
-       so the active row uses our accent tint instead of Bootstrap's grey. */
+    /* Bootstrap 5.3 fills cells via --bs-table-bg-state (legacy --bs-table-accent-bg as
+       fallback); set both so the active row uses our accent tint. */
     --bs-table-bg-state: rgba(15, 118, 110, 0.09);
     --bs-table-accent-bg: rgba(15, 118, 110, 0.09);
 }
@@ -1741,15 +1729,13 @@ body.app-body--menu-open .app-sidebar {
     letter-spacing: -0.04em;
 }
 
-/* Unified compact pill/badge primitive.
-   Every app pill derives its size from here; specialised classes
-   below only set colour/meaning, never size. The zero-specificity
-   :where() list keeps existing class colours intact while forcing
-   one consistent geometry across the app. */
+/* Compact pill/badge primitive: every pill takes its size from here, and the zero-specificity
+   :where() list keeps class colours while forcing one geometry. */
 .cb-pill,
 :where(.status-pill,
     .site-domain-badge,
     .site-handler-badge,
+    .site-maintenance-badge,
     .ssllabs-site-domain-badge,
     .site-cert__status,
     .site-cert__days,
@@ -1771,12 +1757,12 @@ body.app-body--menu-open .app-sidebar {
     vertical-align: middle;
 }
 
-/* Bootstrap .badge sets its own size tokens at higher specificity than the
-   :where() baseline above, so re-assert the full pill geometry for app
-   badges. Scoped to app pills only — other .badge usages stay untouched. */
+/* .badge sets size tokens above the :where() baseline's specificity, so re-assert the
+   pill geometry, scoped to app pills only. */
 .badge.cb-pill,
 .badge.site-domain-badge,
 .badge.site-handler-badge,
+.badge.site-maintenance-badge,
 .badge.ssllabs-result__grade,
 .badge.ssllabs-endpoint-chip__grade {
     display: inline-flex;
@@ -1820,11 +1806,8 @@ body.app-body--menu-open .app-sidebar {
     box-shadow: var(--cb-shadow-sm);
 }
 
-/* .ssllabs-callout and #ssllabs-api-config need no height override —
-   height is auto by default. */
 
-/* Wrap instead of scrolling: the strip hid its scrollbar, so on phones the
-   last tab was cut off at the viewport edge with no hint that it existed. */
+/* Wrap instead of scrolling so the last tab never sits off-screen on phones. */
 .settings-tabs {
     flex-wrap: wrap;
     gap: 0.5rem;
@@ -1876,6 +1859,91 @@ body.app-body--menu-open .app-sidebar {
     height: 1.25rem;
     margin-inline-end: 0.5rem;
     vertical-align: -0.2rem;
+}
+
+/* Maintenance page editor (Settings -> General) */
+/* Buttons sit in fixed groups that wrap as a whole, so a narrow card never
+   strands a divider or splits related tools across lines. */
+.maintenance-editor__toolbar:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.375rem 0.875rem;
+    margin-bottom: 0.5rem;
+}
+
+.maintenance-editor__group {
+    display: flex;
+    gap: 0.25rem;
+}
+
+/* Every tool is the same square; compact with a precise pointer, 44px on touch. Qualified
+   with .btn so the later global .btn sizing cannot override it. */
+.btn.maintenance-editor__tool {
+    --cb-editor-tool-size: 2.25rem;
+    inline-size: var(--cb-editor-tool-size);
+    min-inline-size: var(--cb-editor-tool-size);
+    block-size: var(--cb-editor-tool-size);
+    min-block-size: var(--cb-editor-tool-size);
+    padding: 0;
+    font-size: 0.85rem;
+    line-height: 1;
+}
+
+@media (max-width: 1199.98px), (hover: none), (pointer: coarse) {
+    .btn.maintenance-editor__tool {
+        --cb-editor-tool-size: 2.75rem;
+    }
+}
+
+/* Set through Bootstrap's button variables so hover/active/focus states keep
+   the pressed colours instead of fading back to the outline variant. */
+.maintenance-editor__tool[aria-pressed="true"] {
+    --bs-btn-color: #fff;
+    --bs-btn-bg: var(--cb-accent);
+    --bs-btn-border-color: var(--cb-accent);
+    --bs-btn-hover-color: #fff;
+    --bs-btn-hover-bg: var(--cb-accent-strong);
+    --bs-btn-hover-border-color: var(--cb-accent-strong);
+    --bs-btn-active-color: #fff;
+    --bs-btn-active-bg: var(--cb-accent-strong);
+    --bs-btn-active-border-color: var(--cb-accent-strong);
+}
+
+/* Mirrors the rendered maintenance page's card (_MAINTENANCE_PAGE_TEMPLATE in
+   app/utils/caddyfile.py) so the editor previews content as visitors see it. */
+.maintenance-editor__content,
+.maintenance-editor__content.form-control:focus {
+    color: rgb(235, 227, 210);
+    background: rgb(21, 34, 46);
+}
+
+.maintenance-editor__content {
+    min-height: 12rem;
+    max-height: 32rem;
+    overflow-y: auto;
+    line-height: 1.6;
+    text-align: center;
+    border-color: rgba(235, 227, 210, 0.14);
+    border-radius: 20px;
+    padding: 1.75rem 2rem;
+}
+
+.maintenance-editor__content a {
+    /* Bootstrap's blue is 3.6:1 on this dark card; this teal is ~10.9:1. */
+    color: #5eead4;
+}
+.maintenance-editor__content > :last-child {
+    margin-bottom: 0;
+}
+
+.maintenance-preview__frame {
+    display: block;
+    width: 100%;
+    height: min(38rem, 75vh);
+    height: min(38rem, 75svh);
+    border: 0;
+    border-radius: 0 0 calc(var(--bs-border-radius-lg, 0.5rem) - 1px) calc(var(--bs-border-radius-lg, 0.5rem) - 1px);
 }
 
 /* Passkeys (Settings -> Passkey) */
@@ -2116,10 +2184,8 @@ body.app-body--menu-open .app-sidebar {
 
 .ssllabs-table td {
     vertical-align: top;
-    /* The base .table cell padding is 0.8rem top/bottom, which — stacked on
-       top of each domain card's own padding and min-height — makes the rows
-       look very airy. Tighten the vertical rhythm here; the card border
-       already provides visual separation between site rows. */
+    /* Tighter than the base 0.8rem cell padding, which on top of each card's padding makes
+       rows airy; the card border already separates the site rows. */
     padding-block: 0.35rem;
 }
 
@@ -2203,7 +2269,7 @@ body.app-body--menu-open .app-sidebar {
     background: rgba(255, 255, 255, 0.92);
     border-color: var(--cb-focus-border);
     box-shadow: 0 0 0 0.2rem var(--cb-focus-ring);
-    outline: none;
+    outline: 2px solid transparent;
 }
 
 /* Sized to its short label; the grid track may be wider than the button. */
@@ -2253,14 +2319,20 @@ body.app-body--menu-open .app-sidebar {
     width: var(--cb-ssllabs-actions-column-width);
 }
 
+.ssllabs-table thead th,
+.sites-list-scroll .sites-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--cb-surface);
+}
 .ssllabs-table td {
     padding-inline: 0.75rem;
     border-bottom-color: transparent;
 }
 
-/* Rows belonging to the same site sit close together; the border only
-   reappears at the boundary to the next site so the eye reads "site group"
-   rather than a uniform row list. */
+/* Rows of one site sit close together; the border reappears only at the next site, so
+   the eye reads site groups rather than a uniform list. */
 .ssllabs-table tr[data-ssllabs-site-group-end] td {
     border-bottom-color: rgba(21, 34, 46, 0.08);
 }
@@ -2271,6 +2343,9 @@ body.app-body--menu-open .app-sidebar {
     border-right: 1px solid rgba(21, 34, 46, 0.06);
 }
 
+.ssllabs-mobile-site {
+    display: none;
+}
 .ssllabs-domain-card {
     overflow: visible;
     border: 0;
@@ -2280,8 +2355,7 @@ body.app-body--menu-open .app-sidebar {
 
 .ssllabs-domain-card__host {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
     font-weight: 700;
 }
 
@@ -2291,8 +2365,7 @@ body.app-body--menu-open .app-sidebar {
     gap: 0.45rem;
     min-width: 0;
     min-height: 2.1rem;
-    overflow: visible;
-    white-space: nowrap;
+    flex-wrap: wrap;
 }
 
 .ssllabs-domain-card__muted {
@@ -2382,9 +2455,8 @@ body.app-body--menu-open .app-sidebar {
     max-width: 32rem;
 }
 
-/* The group outline is an inset shadow rather than a border so the group is
-   exactly as tall as its buttons and lines up with the search, rating and
-   clear controls (34px on desktop, 44px on touch). */
+/* An inset shadow instead of a border keeps the group as tall as its buttons, in line
+   with the search, rating and clear controls (34px desktop, 44px touch). */
 .ssllabs-filterbar__quick-filters {
     display: inline-flex;
     align-items: center;
@@ -2501,7 +2573,11 @@ body.app-body--menu-open .app-sidebar {
     .ssllabs-table td[data-label="Domain / Result"]::before {
         display: none;
     }
-
+    .ssllabs-mobile-site {
+        display: block;
+        margin: 0 0 0.25rem;
+        font-weight: 600;
+    }
     .ssllabs-domain-card__quick-actions {
         justify-content: flex-end;
     }
@@ -2531,10 +2607,8 @@ body.app-body--menu-open .app-sidebar {
         min-height: 0;
     }
 
-    /* SSL Labs is a full-height table view: lock the shell to the viewport
-       (like the Caddyfile/Sites pages) so the panel fills the available
-       space and scrolls internally, instead of growing with its rows and
-       pushing the footer past the viewport. */
+    /* Full-height table view: the shell is locked to the viewport so the panel scrolls
+       internally instead of pushing the footer past the viewport. */
     body:has(.ssllabs-page) .app-content {
         height: 100dvh;
         min-height: 0;
@@ -2558,13 +2632,8 @@ body.app-body--menu-open .app-sidebar {
         height: 100%;
     }
 
-    /* Sites edit view is a full-height editor layout (like the Caddyfile
-       page). Lock the shell to the viewport height and let the inner panels
-       flex, so the footer stays pinned to the bottom instead of being pushed
-       past the viewport when the editor/list content is tall. A bare
-       min-height on the page (the previous approach) is a floor, not a cap,
-       so any extra overhead spilled the content — and the footer — below the
-       fold. */
+    /* Full-height editor layout: lock the shell to the viewport and flex the panels, since a
+       bare min-height is a floor, not a cap, and lets the footer spill below the fold. */
     body:has(.app-page--sites) .app-content {
         height: 100dvh;
         min-height: 0;
@@ -2646,17 +2715,16 @@ body.app-body--menu-open .app-sidebar {
     min-width: 0;
 }
 
-/* In the fixed-layout sites table the title must fill (and be bounded by) its
-   cell, otherwise inline-flex sizes to its content, the name's ellipsis never
-   engages, and the handler badge spills into the Domain column. Applies in
-   table mode at every width (the <768px card mode media query overrides). */
+/* In table mode the title must fill its cell, or inline-flex sizes to content, the ellipsis
+   never engages and the badge spills into Domain (card mode overrides below 768px). */
 .sites-list-scroll .sites-table .site-row-title {
     display: flex;
     width: 100%;
     min-width: 0;
 }
 
-.sites-list-scroll .sites-table .site-handler-badge {
+.sites-list-scroll .sites-table .site-handler-badge,
+.sites-list-scroll .sites-table .site-maintenance-badge {
     flex: 0 0 auto;
 }
 
@@ -2671,7 +2739,6 @@ body.app-body--menu-open .app-sidebar {
     flex: 0 0 auto;
     width: 0.65rem;
     height: 0.65rem;
-    animation: pulse-dot 2s ease-in-out infinite;
     box-shadow: 0 0 0 0.2rem rgba(148, 163, 184, 0.12);
 }
 
@@ -2681,6 +2748,10 @@ body.app-body--menu-open .app-sidebar {
 
 .site-status-dot.status-dot--offline {
     box-shadow: 0 0 0 0.2rem rgba(239, 68, 68, 0.14);
+}
+
+.site-status-dot.status-dot--maintenance {
+    box-shadow: 0 0 0 0.2rem rgba(217, 119, 6, 0.16);
 }
 
 .site-row-badges {
@@ -2697,8 +2768,29 @@ body.app-body--menu-open .app-sidebar {
 }
 
 .site-handler-badge {
-    background: rgba(99, 102, 241, 0.10);
-    color: #3730a3;
+    background: transparent;
+    box-shadow: inset 0 0 0 1px var(--cb-border, rgba(21, 34, 46, 0.16));
+    color: var(--cb-muted);
+    font-weight: 500;
+}
+
+/* Bootstrap's warning yellow is below 3:1 against white; use the app's amber tokens. */
+.site-run-toggle--stopped {
+    --bs-btn-color: var(--cb-warning-strong);
+    --bs-btn-border-color: var(--cb-warning);
+    --bs-btn-hover-color: #fff;
+    --bs-btn-hover-bg: var(--cb-warning-strong);
+    --bs-btn-hover-border-color: var(--cb-warning-strong);
+    --bs-btn-active-color: #fff;
+    --bs-btn-active-bg: var(--cb-warning-strong);
+    --bs-btn-active-border-color: var(--cb-warning-strong);
+    --bs-btn-disabled-color: var(--cb-warning-strong);
+    --bs-btn-disabled-border-color: var(--cb-warning);
+}
+
+.site-maintenance-badge {
+    background: var(--cb-warning-bg);
+    color: var(--cb-warning-strong);
 }
 
 .sites-list-panel {
@@ -2727,26 +2819,27 @@ body.app-body--menu-open .app-sidebar {
     height: 3.125rem;
 }
 
+/* Chips wrap onto further lines; past about three lines the shell scrolls vertically. */
 .sites-form-panel .tag-input__shell {
-    height: 3.125rem;
+    height: auto;
     min-height: 3.125rem;
-    flex-wrap: nowrap;
+    max-height: 7.5rem;
+    flex-wrap: wrap;
     align-items: center;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     padding-block: 0.5625rem;
 }
-
 .sites-form-panel .tag-input__list {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     min-width: 0;
 }
 
 .sites-form-panel .tag-input__field {
     min-width: 12rem;
-    height: 100%;
+    min-height: 1.75rem;
 }
 
 .sites-form-panel .form-label {
@@ -2774,6 +2867,13 @@ body.app-body--menu-open .app-sidebar {
 
 .sites-list-panel__header {
     flex: 0 0 auto;
+}
+
+.sites-list-panel__title {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-width: 0;
 }
 
 .sites-list-panel__count {
@@ -2863,17 +2963,17 @@ body.app-body--menu-open .app-sidebar {
     white-space: nowrap;
 }
 
+/* Two lines (status row, meta row) so the meta text is never clipped in the narrow column. */
 .site-cert {
     display: flex;
-    flex-direction: row;
-    align-items: center;
+    flex-direction: column;
+    align-items: flex-start;
     flex-wrap: nowrap;
-    gap: 0.4rem;
+    gap: 0.25rem;
     min-width: 0;
     padding: 0;
     border: 0;
     background: transparent;
-    white-space: nowrap;
 }
 
 .site-cert__summary {
@@ -2924,9 +3024,15 @@ body.app-body--menu-open .app-sidebar {
     font-size: 0.79rem;
     line-height: 1.3;
     min-width: 0;
+    flex-wrap: wrap;
     padding-left: 0.2rem;
 }
 
+/* Meta entries keep their full text and wrap as whole entries instead of shrinking to a cut-off. */
+.site-cert__meta > * {
+    flex: 0 0 auto;
+    max-width: 100%;
+}
 .site-cert__primary,
 .site-cert__issued {
     display: flex;
@@ -3019,6 +3125,7 @@ body.app-body--menu-open .app-sidebar {
     }
 
     .sites-form-panel__form {
+        /* !important beats the d-grid utility the form carries in its markup. */
         display: flex !important;
         flex: 1 1 auto;
         flex-direction: column;
@@ -3123,7 +3230,7 @@ body.app-body--menu-open .app-sidebar {
     }
 
     .caddyfile-editor-panel__form {
-        display: flex !important;
+        display: flex;
         flex: 1 1 0;
         flex-direction: column;
         min-height: 0;
@@ -3205,11 +3312,8 @@ body.app-body--menu-open .app-sidebar {
 
 @media (max-width: 767.98px) {
 
-    /* Flatten the list panel so the site cards aren't nested inside a second
-       card, and let it grow with its content (the page scrolls naturally
-       instead of a short, fixed-height inner scroll box).
-       Scoped under .app-page--sites to outrank the generic .panel-card
-       padding overrides in the wider mobile breakpoints below. */
+    /* Flat list panel: site cards are not nested in a second card and the page scrolls naturally;
+       scoped under .app-page--sites to outrank the .panel-card overrides below. */
     .app-page--sites .sites-list-panel {
         height: auto;
         padding: 0;
@@ -3274,9 +3378,8 @@ body.app-body--menu-open .app-sidebar {
     .sites-list-scroll .table td {
         padding: 0;
         border-bottom: 0;
-        /* Reset Bootstrap's per-cell background fill (applied via inset
-           box-shadow) so each field doesn't render its own grey box inside
-           the card. The card <tr> owns the active/hover background. */
+        /* Reset Bootstrap's per-cell inset box-shadow fill so fields do not render grey boxes;
+           the card <tr> owns the active/hover background. */
         background-color: transparent;
         box-shadow: none;
     }
@@ -3381,9 +3484,7 @@ body.app-body--menu-open .app-sidebar {
         min-width: 0;
         padding: 0;
         border: 0;
-        /* Bootstrap applies the table-active background per-td via an inset
-           box-shadow (and CSS vars); reset both here so each cell doesn't
-           render its own grey box in grid layout — the <tr> owns it. */
+        /* Same per-cell background reset as in card mode above; the <tr> owns it. */
         background-color: transparent;
         box-shadow: none;
     }
@@ -3419,6 +3520,10 @@ body.app-body--menu-open .app-sidebar {
         justify-content: flex-start;
         align-items: flex-end;
     }
+    .sites-list-scroll .sites-table .cell-actions > form:last-child {
+        margin-inline-start: 0;
+        margin-block-start: 0.5rem;
+    }
 
     /* Empty-state row: span full grid width */
     .sites-list-scroll .sites-table tr td[colspan] {
@@ -3427,10 +3532,8 @@ body.app-body--menu-open .app-sidebar {
     }
 }
 
-/* A card in a desktop-width panel (the list beside the site form between 1200
-   and 1599px) has room for the actions beside the site name. Stacking them in a
-   column made every card as tall as three buttons, roughly 140px, while the
-   four-column table would need horizontal scrolling at these widths. */
+/* Between 1200 and 1599px the panel has room for the actions beside the site name, which
+   keeps cards short where the four-column table would need horizontal scrolling. */
 @container sites-list-panel (30rem < width <= 46rem) {
 
     .sites-list-scroll .sites-table tr {
@@ -3454,13 +3557,49 @@ body.app-body--menu-open .app-sidebar {
 }
 
 /* Sites search field */
+/* "Add site" trigger: only needed once JS has moved the form into the mobile modal.
+   .btn is declared later with the same specificity, so the compound selector keeps it hidden. */
+.btn.sites-add-btn {
+    display: none;
+    align-items: center;
+    gap: 0.4rem;
+    white-space: nowrap;
+}
+
 .sites-search {
     position: relative;
     display: flex;
     align-items: center;
+    gap: 0.5rem;
     flex: 1 1 8rem;
     min-width: 0;
-    max-width: 18rem;
+    max-width: 26rem;
+}
+.sites-search__state {
+    flex: 0 0 auto;
+    inline-size: auto;
+    min-height: var(--cb-table-toolbar-size);
+    padding-block: 0.3rem;
+    padding-inline: 0.75rem 2.25rem;
+    border-radius: 999px;
+    font-size: 0.82rem;
+}
+.sites-search__input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+/* Destructive action sits apart from the harmless ones to avoid mis-taps. */
+.sites-list-scroll .sites-table .cell-actions > form:last-child {
+    margin-inline-start: 0.5rem;
+}
+.site-action-hint {
+    display: inline-flex;
+    border-radius: 0.375rem;
+    cursor: help;
+}
+.site-action-hint > form,
+.site-action-hint > form .btn {
+    pointer-events: none;
 }
 
 .sites-search__icon {
@@ -3492,6 +3631,7 @@ body.app-body--menu-open .app-sidebar {
     background: rgba(255, 255, 255, 0.92);
     border-color: var(--cb-focus-border);
     box-shadow: 0 0 0 0.2rem var(--cb-focus-ring);
+    outline: 2px solid transparent;
 }
 
 .sites-search__input::placeholder {
@@ -3530,6 +3670,14 @@ body.app-body--menu-open .app-sidebar {
         display: none;
     }
 
+    .sites-modal-enabled .btn.sites-add-btn {
+        display: inline-flex;
+        flex: 1 1 100%;
+        justify-content: center;
+        order: 4;
+        min-height: 2.75rem;
+    }
+
     /* Search wraps below title row on narrow screens */
     .sites-list-panel__header {
         flex-wrap: wrap;
@@ -3545,10 +3693,8 @@ body.app-body--menu-open .app-sidebar {
         align-items: stretch;
         max-width: none;
         width: 100%;
-        /* Use the stable small-viewport height as the baseline and let the
-           dialog grow with its content. Forcing height: 100dvh made the modal
-           resize and jump on iOS as the URL bar / on-screen keyboard toggled;
-           the modal body already handles its own scrolling. */
+        /* svh baseline that grows with the content: 100dvh made the modal jump on iOS as the URL
+           bar or keyboard toggled; the modal body scrolls by itself. */
         min-height: 100svh;
         height: auto;
         margin: 0;
@@ -3580,9 +3726,8 @@ body.app-body--menu-open .app-sidebar {
         margin-left: auto;
     }
 
-    /* Flatten the panel so each site renders as a standalone card tile
-       (mirroring the Sites list), and let the page scroll naturally instead
-       of a short, fixed-height inner scroll box. */
+    /* Flat panel: each site renders as a standalone card tile like the Sites list, and the
+       page scrolls naturally. */
     .ssllabs-panel {
         height: auto;
         min-height: 0;
@@ -3595,11 +3740,8 @@ body.app-body--menu-open .app-sidebar {
         backdrop-filter: none;
     }
 
-    /* With the panel flattened, the cards run full-width to the panel edge.
-       Pull the header and filter controls out to the same edge so the side
-       spacing matches the cards (and the Sites list) instead of keeping the
-       panel's 1.05rem inset, which left the search/filter looking narrower
-       than the cards below them. */
+    /* Pull the header and filter controls out to the panel edge so their side spacing matches
+       the full-width cards instead of the panel's 1.05rem inset. */
     .ssllabs-page .ssllabs-panel .panel-card__header,
     .ssllabs-page .ssllabs-panel .ssllabs-filterbar {
         padding-inline: 0.25rem;
@@ -3799,10 +3941,8 @@ body.app-body--menu-open .app-sidebar {
 
 @media (max-width: 1199.98px) {
 
-    /* Both columns are full width here, so the .app-grid gutter no longer sits
-       between siblings: it would inset the stacked panels from the page header
-       (the visually first panel is the DOM last child, so the generic
-       :first-child/:last-child gutter reset does not reach it). */
+    /* Full-width columns leave no gutter between siblings; the first visible panel is the DOM
+       last child, which the :first-child/:last-child gutter reset does not reach. */
     .app-page--sites>.app-grid>.sites-form-column,
     .app-page--sites>.app-grid>.sites-list-column {
         padding-inline: 0;
@@ -3840,6 +3980,7 @@ body.app-body--menu-open .app-sidebar {
 .tag-input__shell:focus-within {
     border-color: var(--cb-focus-border);
     box-shadow: 0 0 0 0.2rem var(--cb-focus-ring);
+    outline: 2px solid transparent;
 }
 
 .tag-input__list {
@@ -3897,9 +4038,8 @@ body.app-body--menu-open .app-sidebar {
     color: inherit;
 }
 
-/* Invisible 2rem hit area keeps the 20px glyph but clears the WCAG 2.2 AA
-   24px target minimum; 2rem stays inside the token's inline padding so it
-   does not steal taps from the neighbouring token. */
+/* Invisible 2rem hit area meets the WCAG 2.2 AA 24px target minimum for the 20px glyph
+   and stays inside the token's padding so it does not steal neighbouring taps. */
 .tag-input__remove::before {
     content: "";
     position: absolute;
@@ -3925,11 +4065,17 @@ body.app-body--menu-open .app-sidebar {
 .form-select {
     min-block-size: 2.75rem;
 }
+/* Keeps room for Bootstrap's chevron, which the padding shorthand above resets. */
+.form-select {
+    padding-inline-end: 2.25rem;
+}
 
+/* A transparent outline is the focus indicator in forced-colors mode, where box-shadow is stripped. */
 .form-control:focus,
 .form-select:focus {
     border-color: var(--cb-focus-border);
     box-shadow: 0 0 0 0.2rem var(--cb-focus-ring);
+    outline: 2px solid transparent;
 }
 
 .table .cell-actions {
@@ -3951,6 +4097,13 @@ body.app-body--menu-open .app-sidebar {
     .sites-search__input,
     .tag-input__field,
     .table--management .ssllabs-schedule-form .form-select.form-select-sm {
+        font-size: 1rem;
+    }
+
+    /* CodeMirror's theme (caddy-editor.js) sets 0.9rem and loads after this stylesheet,
+       so the override needs a scoped selector. */
+    .caddyfile-editor-panel .cm-editor,
+    .sites-form-panel__config .cm-editor {
         font-size: 1rem;
     }
 }
@@ -3976,6 +4129,28 @@ body.app-body--menu-open .app-sidebar {
 
 .form-check-input {
     margin-top: 0.2rem;
+}
+
+/* Bootstrap sizes switches in em, so they drift with the inherited font-size; rem
+   keeps every switch (Settings, site form) at one size. */
+.form-switch .form-check-input {
+    width: 2rem;
+    height: 1rem;
+}
+
+.form-check-input:checked {
+    background-color: var(--cb-accent);
+    border-color: var(--cb-accent);
+}
+
+.form-check-input:focus {
+    border-color: var(--cb-accent);
+    box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--cb-accent) 25%, transparent);
+    outline: 2px solid transparent;
+}
+
+.form-check-input:checked:focus {
+    border-color: var(--cb-accent-strong);
 }
 
 .form-check-label {
@@ -4021,6 +4196,11 @@ body.app-body--menu-open .app-sidebar {
     --bs-btn-border-color: var(--cb-accent);
     --bs-btn-hover-bg: var(--cb-accent-strong);
     --bs-btn-hover-border-color: var(--cb-accent-strong);
+    --bs-btn-active-bg: var(--cb-accent-strong);
+    --bs-btn-active-border-color: var(--cb-accent-strong);
+    /* Without these Bootstrap falls back to its own blue for disabled primary buttons. */
+    --bs-btn-disabled-bg: var(--cb-accent);
+    --bs-btn-disabled-border-color: var(--cb-accent);
 }
 
 /* Mobile menu toggle button */
@@ -4158,11 +4338,8 @@ body.app-body--menu-open .app-sidebar {
         padding-top: env(safe-area-inset-top);
         padding-left: var(--cb-mobile-gutter-left);
         padding-right: var(--cb-mobile-gutter-right);
-        /* Solid fallback first: where color-mix or backdrop-filter is
-           unavailable (or the user prefers reduced transparency) the topbar
-           must stay opaque enough to keep the logo legible over page content.
-           Enhancements are layered on top behind feature/preference guards,
-           mirroring the panel-card treatment elsewhere in this file. */
+        /* Solid fallback first keeps the logo legible without color-mix or backdrop-filter, or with
+           reduced transparency; enhancements are layered behind feature guards. */
         background: var(--cb-bg);
         background: color-mix(in srgb, var(--cb-bg) 86%, transparent);
         border-bottom: 1px solid var(--cb-border);
@@ -4181,7 +4358,7 @@ body.app-body--menu-open .app-sidebar {
         }
     }
 
-    /* The logo now lives in the persistent top bar, so drop it from the flyout. */
+    /* The persistent top bar shows the logo, so the flyout hides it. */
     .app-sidebar .brand-mark {
         display: none;
     }
@@ -4257,6 +4434,10 @@ body.app-body--menu-open .app-sidebar {
         padding-bottom: 0.65rem;
         padding-left: var(--cb-mobile-gutter-left);
     }
+    /* The top bar is not rendered without the sidebar, so no space is reserved for it. */
+    .app-main.app-main--no-topbar {
+        padding-top: max(0.75rem, env(safe-area-inset-top));
+    }
 
     .app-footer {
         padding: 0 0.75rem max(0.85rem, env(safe-area-inset-bottom));
@@ -4280,11 +4461,8 @@ body.app-body--menu-open .app-sidebar {
         overflow-x: hidden;
     }
 
-    /* Bootstrap rows pay for their column gutters with negative inline margins,
-       which reach 0.75rem past the clipped .app-page box above — content that
-       is cut off instead of scrollable. Every settings column is full width at
-       this breakpoint, so drop the gutter compensation and keep the panels
-       aligned with the page header. */
+    /* Settings columns are full width here, so drop the rows' negative gutter margins, which
+       would reach past the clipped .app-page box and cut content off. */
     .app-page--settings .tab-pane>.row {
         margin-inline: 0;
     }
@@ -4346,6 +4524,17 @@ body.app-body--menu-open .app-sidebar {
     color: var(--cb-muted);
     font-weight: 600;
 }
+.ssllabs-endpoint-chip__ip {
+    color: var(--cb-muted);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+.ssllabs-endpoint-key {
+    margin: 0;
+    padding: 0.4rem 0.75rem;
+    color: var(--cb-muted);
+    font-size: 0.8rem;
+}
 
 .ssllabs-result__error {
     max-width: 28rem;
@@ -4355,9 +4544,8 @@ body.app-body--menu-open .app-sidebar {
     overflow-wrap: anywhere;
 }
 
-/* Keep the same breathing room below the fixed mobile topbar that the toggle
-   button has above it, so page headings do not look visually jammed under the
-   bar at the smallest breakpoint. */
+/* Same breathing room below the fixed mobile topbar as the toggle has above it, so
+   headings do not look jammed under the bar at the smallest breakpoint. */
 @media (max-width: 767.98px) {
     .app-main {
         padding-top: calc(var(--cb-mobile-topbar-height) + 0.75rem);
@@ -4379,6 +4567,9 @@ body.app-body--menu-open .app-sidebar {
 
     .cb-onboarding-wizard__step-button.is-inactive:disabled {
         display: none;
+    }
+    .cb-onboarding-wizard__counter {
+        display: block;
     }
 
     .cb-onboarding-wizard__step-index {
@@ -4437,6 +4628,22 @@ body.app-body--menu-open .app-sidebar {
     }
 }
 
+/* Forced colors strip backgrounds and box-shadows, so selected states and the quick-filter group boundary need a system-color cue. */
+@media (forced-colors: active) {
+    .app-nav__link.is-active,
+    .ssllabs-quick-filter.is-active,
+    .cb-onboarding-wizard__step-button.is-active .cb-onboarding-wizard__step-title {
+        text-decoration: underline;
+    }
+    .ssllabs-filterbar__quick-filters {
+        outline: 1px solid ButtonText;
+        outline-offset: -1px;
+    }
+    .cb-onboarding-wizard__step-button.is-active {
+        border-color: Highlight;
+    }
+}
+/* !important overrides component and inline animations for users who asked for less motion. */
 @media (prefers-reduced-motion: reduce) {
 
     *,
@@ -4480,10 +4687,8 @@ body.app-body--menu-open .app-sidebar {
     padding: 1.15rem;
 }
 
-/* The loading shell resolves to either the chart or the empty state as soon as
-   the (same-origin, usually sub-50ms) history fetch returns; without a fade
-   that reveal is a hard visibility cut, which reads as a flicker rather than a
-   load. Fading opacity in on reveal, with no fade back out, avoids that. */
+/* Fade in on reveal (no fade out): the fast history fetch would otherwise swap the
+   loading shell with a hard visibility cut that reads as a flicker. */
 .ssllabs-history-toolbar,
 .ssllabs-history-inspector,
 .ssllabs-problem-domains,
@@ -4607,6 +4812,12 @@ body.app-body--menu-open .app-sidebar {
     background-color: var(--cb-neutral);
 }
 
+.ssllabs-grade-legend__swatch--line {
+    width: 1rem;
+    height: 0.2rem;
+    border-radius: 999px;
+    background-color: #0ea5e9;
+}
 [data-grade-rank="7"] {
     background-color: var(--cb-success);
 }
@@ -4766,6 +4977,10 @@ body.app-body--menu-open .app-sidebar {
     font-size: 0.7rem;
     font-weight: 700;
 }
+/* White text is 1.9-3.6:1 on these fills; the dark text colour reaches 4.5-8.4:1. */
+.ssllabs-problem-domains__grade:is([data-grade-rank="6"], [data-grade-rank="5"], [data-grade-rank="4"], [data-grade-rank="3"], [data-grade-rank="2"]) {
+    color: var(--cb-text);
+}
 
 .ssllabs-focus-chart-wrap {
     margin-top: 1.15rem;
@@ -4805,15 +5020,35 @@ body.app-body--menu-open .app-sidebar {
     position: relative;
 }
 
-/* Thinner track than the Bootstrap default (0.5rem); the thumb's margin-top is
-   re-centered for the new track height using Bootstrap's own formula:
-   -(thumb-height - track-height) / 2 = -(1rem - 0.3rem) / 2. */
+/* Thinner track than Bootstrap's 0.5rem; the thumb's margin-top re-centers with Bootstrap's
+   formula -(thumb-height - track-height) / 2 = -(1rem - 0.3rem) / 2. */
 #ssllabs-retention-slider.form-range::-webkit-slider-runnable-track {
     height: 0.3rem;
 }
 
 #ssllabs-retention-slider.form-range::-webkit-slider-thumb {
     margin-top: -0.35rem;
+    background-color: var(--cb-accent);
+}
+
+#ssllabs-retention-slider.form-range::-moz-range-thumb {
+    background-color: var(--cb-accent);
+}
+
+#ssllabs-retention-slider.form-range::-webkit-slider-thumb:active {
+    background-color: var(--cb-accent-strong);
+}
+
+#ssllabs-retention-slider.form-range::-moz-range-thumb:active {
+    background-color: var(--cb-accent-strong);
+}
+
+#ssllabs-retention-slider.form-range:focus::-webkit-slider-thumb {
+    box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--cb-accent) 25%, transparent);
+}
+
+#ssllabs-retention-slider.form-range:focus::-moz-range-thumb {
+    box-shadow: 0 0 0 0.25rem color-mix(in srgb, var(--cb-accent) 25%, transparent);
 }
 
 #ssllabs-retention-slider.form-range::-moz-range-track {
@@ -4903,9 +5138,8 @@ body.app-body--menu-open .app-sidebar {
     transform: translateX(-50%);
 }
 
-/* The infinity glyph reads noticeably smaller than digits at the same font-size,
-   so scale it up. The reduced line-height keeps its line box equal to the other
-   labels (1.125 x 0.72 = 0.81rem) so the label row height stays unchanged. */
+/* The infinity glyph reads smaller than digits, so it is scaled up; the reduced line-height
+   keeps its line box at 1.125 x 0.72 = 0.81rem like the other labels. */
 .ssllabs-retention-label:nth-child(1) {
     grid-column: 1;
     font-size: 1.125rem;
@@ -5047,10 +5281,9 @@ body.app-body--menu-open .app-sidebar {
 .about-changelog-content {
     max-height: 32rem;
     overflow-y: auto;
-    font-size: 0.82rem;
-    line-height: 1.35;
+    font-size: 0.875rem;
+    line-height: 1.5;
 }
-
 .about-changelog-content h2 {
     font-size: 0.92rem;
     margin-top: 0.7rem;

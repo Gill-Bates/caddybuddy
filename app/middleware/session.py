@@ -69,7 +69,8 @@ class _TrackedSession(dict[str, Any]):
 
     def pop(self, key: str, default: Any = ...):
         self.accessed = True
-        self.modified = True
+        if super().__contains__(key):
+            self.modified = True
         if default is ...:
             return super().pop(key)
         return super().pop(key, default)
@@ -153,7 +154,8 @@ class RequestAwareSessionMiddleware(SessionMiddleware):
                 data = self.signer.unsign(data, max_age=self.max_age)
                 scope["session"] = _TrackedSession(json.loads(b64decode(data)))
                 initial_session_was_empty = False
-            except itsdangerous.BadSignature:
+            except (itsdangerous.BadSignature, ValueError, TypeError):
+                # A validly signed but undecodable payload (e.g. after a format change) is treated as no session.
                 scope["session"] = _TrackedSession()
         else:
             scope["session"] = _TrackedSession()

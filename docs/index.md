@@ -31,7 +31,7 @@ Manage one Caddy installation through a focused web interface for sites, configu
 
 -   :material-web: **Sites**
 
-    Create, validate, enable, disable, and deploy site blocks with one or more domains.
+    Create, validate, enable, disable, and deploy site blocks with one or more domains, or stop a site to show a maintenance page.
 
     [Manage sites](features/sites.md)
 
@@ -55,7 +55,7 @@ Manage one Caddy installation through a focused web interface for sites, configu
 
 -   :material-lock-check: **Protected administration**
 
-    Session authentication, CSRF validation, security headers, rate limiting, and constrained Caddy Admin targets are built in.
+    Password, two-factor, and passkey sign-in, rate limiting, and constrained Caddy Admin targets are built in.
 
     [Security guidance](operations/security.md)
 
@@ -63,7 +63,7 @@ Manage one Caddy installation through a focused web interface for sites, configu
 
 ## Deployment model
 
-CaddyBuddy is designed for a single Caddy installation. The recommended deployment uses the published Docker image, a persistent application data directory, access to a private Caddy Admin API, and optional read access to Caddy's certificate storage.
+CaddyBuddy manages a single Caddy installation. It does not replace host-level backup, firewall, monitoring, or secret management. The recommended deployment uses the published Docker image, a persistent application data directory, access to a private Caddy Admin API, and a read-write mount of Caddy's certificate storage.
 
 !!! warning "Exclusive configuration ownership"
     After onboarding, treat CaddyBuddy as the owner of the active Caddy configuration. Avoid editing the managed Caddyfile concurrently with another deployment tool.

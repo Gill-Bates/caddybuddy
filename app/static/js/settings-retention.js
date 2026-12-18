@@ -39,8 +39,7 @@
         if (!root) {
             return;
         }
-        if (typeof App.markInitialized === "function"
-            && !App.markInitialized(root, "ssllabsRetentionInitialized")) {
+        if (!App.markInitialized(root, "ssllabsRetentionInitialized")) {
             return;
         }
 
@@ -54,16 +53,18 @@
 
         const current = Number(root.getAttribute("data-retention-current"));
         const startIndex = Math.max(0, values.indexOf(current));
-        slider.value = String(startIndex >= 0 ? startIndex : values.length - 1);
+        slider.value = String(startIndex);
 
         let lastSavedIndex = Number(slider.value);
 
         const indexToDays = (index) => values[Math.max(0, Math.min(values.length - 1, index))];
 
         const updateBadge = (index) => {
+            const label = formatLabel(indexToDays(index));
             slider.dataset.activeIndex = String(index);
+            slider.setAttribute("aria-valuetext", label);
             if (badge) {
-                badge.textContent = formatLabel(indexToDays(index));
+                badge.textContent = label;
             }
         };
 
@@ -80,23 +81,18 @@
             }, 1200);
         };
 
-        const resolveUrl = (rawUrl) => (
-            typeof App.resolveSameOriginUrl === "function"
-                ? App.resolveSameOriginUrl(rawUrl)
-                : new URL(rawUrl, window.location.origin).toString()
-        );
 
         const save = async (index) => {
             const days = indexToDays(index);
             const body = new URLSearchParams();
             body.set("retention_days", String(days));
-            const csrf = typeof App.readCsrfToken === "function" ? App.readCsrfToken() : "";
+            const csrf = App.readCsrfToken();
             if (csrf) {
                 body.set("csrf_token", csrf);
             }
             slider.disabled = true;
             try {
-                const response = await fetch(resolveUrl(endpoint), {
+                const response = await fetch(App.resolveSameOriginUrl(endpoint), {
                     method: "POST",
                     credentials: "same-origin",
                     headers: {

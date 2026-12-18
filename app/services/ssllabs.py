@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx
+import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import Settings, get_settings
@@ -28,6 +28,7 @@ from app.services.runtime_settings import (
     get_ssllabs_history_retention_days,
 )
 from app.utils.ssllabs import (
+    ensure_aware_utc,
     grade_to_rank,
     is_ssllabs_scan_terminal,
     mask_email,
@@ -79,6 +80,12 @@ class SslLabsScanRequestResult:
     status: SslLabsScanStatus
 
 
+@dataclass(slots=True, frozen=True)
+class SslLabsScheduleUpdateResult:
+    auto_scan_queued: bool = False
+    auto_scan_failed: bool = False
+
+
 class SslLabsClientError(RuntimeError):
     pass
 
@@ -109,7 +116,8 @@ def _normalize_ssllabs_api_base_url(api_base_url: str) -> str:
         raise SslLabsClientError("SSL Labs API base URL must use HTTPS.")
     if parsed.username or parsed.password:
         raise SslLabsClientError("SSL Labs API base URL must not include username or password.")
-    if not parsed.hostname:
+    host = parsed.hostname
+    if not host:
         raise SslLabsClientError("SSL Labs API base URL must include a host.")
     if parsed.query or parsed.fragment:
         raise SslLabsClientError("SSL Labs API base URL must not include query or fragment.")
@@ -121,9 +129,6 @@ def _normalize_ssllabs_api_base_url(api_base_url: str) -> str:
     except ValueError as exc:
         raise SslLabsClientError("SSL Labs API base URL has an invalid port.") from exc
 
-    host = parsed.hostname
-    if host is None:
-        raise SslLabsClientError("SSL Labs API base URL must include a host.")
     if ":" in host:
         host = f"[{host}]"
 
@@ -135,21 +140,21 @@ def _normalize_ssllabs_api_base_url(api_base_url: str) -> str:
     return urlunsplit(("https", netloc, path, "", ""))
 
 
+def _schedule_jitter(target, frequency: str) -> tuple[str, timedelta]:
+    jitter_key = f"{getattr(target, 'site_id', 'unknown')}:{getattr(target, 'host', 'unknown')}"
+    return jitter_key, _MONTHLY_SCHEDULE_JITTER if frequency == "monthly" else _WEEKLY_SCHEDULE_JITTER
+
+
 def _next_scheduled_at_for_target(target, reference: datetime) -> datetime | None:
     frequency = getattr(target, "schedule_frequency", None)
     if frequency is None:
         return None
 
-    jitter_key = f"{getattr(target, 'site_id', 'unknown')}:{getattr(target, 'host', 'unknown')}"
-    return next_schedule_time(
-        frequency,
-        reference,
-        jitter_key=jitter_key,
-        max_jitter=_MONTHLY_SCHEDULE_JITTER if frequency == "monthly" else _WEEKLY_SCHEDULE_JITTER,
-    )
+    jitter_key, max_jitter = _schedule_jitter(target, frequency)
+    return next_schedule_time(frequency, reference, jitter_key=jitter_key, max_jitter=max_jitter)
 
 
-def _retry_after_seconds(response: httpx.Response, fallback: int) -> int:
+def _retry_after_seconds(response: httpx2.Response, fallback: int) -> int:
     raw_value = response.headers.get("Retry-After")
     if raw_value is None:
         return fallback
@@ -229,12 +234,19 @@ def _map_remote_status(payload: dict[str, Any]) -> SslLabsScanStatus:
 
 # Registration status cache: {normalised_email: (is_registered, timestamp)}
 _registration_status_cache: dict[str, tuple[bool | None, datetime]] = {}
-_REGISTRATION_CACHE_TTL_SECONDS = 300  # 5 minutes
+_REGISTRATION_CACHE_TTL_SECONDS = 5 * 60
 _REGISTRATION_CACHE_MAX_ENTRIES = 32
 
 
 def _registration_cache_key(email: str) -> str:
     return email.strip().casefold()
+
+
+def _store_registration_status(key: str, is_registered: bool, now: datetime) -> None:
+    if key not in _registration_status_cache and len(_registration_status_cache) >= _REGISTRATION_CACHE_MAX_ENTRIES:
+        oldest = min(_registration_status_cache, key=lambda k: _registration_status_cache[k][1])
+        _registration_status_cache.pop(oldest, None)
+    _registration_status_cache[key] = (is_registered, now)
 
 
 async def check_email_registration_status(
@@ -266,15 +278,12 @@ async def check_email_registration_status(
     )
     try:
         await client.info()
-        if len(_registration_status_cache) >= _REGISTRATION_CACHE_MAX_ENTRIES:
-            oldest = min(_registration_status_cache, key=lambda k: _registration_status_cache[k][1])
-            _registration_status_cache.pop(oldest, None)
-        _registration_status_cache[key] = (True, now)
+        _store_registration_status(key, True, now)
         return True
     except SslLabsEmailNotRegisteredError:
-        _registration_status_cache[key] = (False, now)
+        _store_registration_status(key, False, now)
         return False
-    except SslLabsClientError as exc:
+    except (SslLabsClientError, httpx2.HTTPError) as exc:
         logger.warning("Failed to check SSL Labs registration status: %s", exc)
         return None
     finally:
@@ -314,7 +323,10 @@ async def register_email_with_ssllabs(
     )
 
     try:
-        data = await client.register(payload)
+        try:
+            data = await client.register(payload)
+        except httpx2.HTTPError as exc:
+            raise SslLabsClientError(f"SSL Labs registration request failed: {type(exc).__name__}") from exc
         if data.get("status") == "success":
             logger.info("Successfully registered email %s with SSL Labs", mask_email(email))
             clear_registration_status_cache(email)
@@ -330,7 +342,7 @@ class SslLabsClient:
         self,
         settings: SslLabsClientSettings,
         *,
-        transport: httpx.AsyncBaseTransport | None = None,
+        transport: httpx2.AsyncBaseTransport | None = None,
     ) -> None:
         masked = mask_email(settings.email)
         logger.debug("Initializing SSL Labs client with email: %s", masked)
@@ -340,9 +352,9 @@ class SslLabsClient:
             email=settings.email,
             timeout_seconds=settings.timeout_seconds,
         )
-        self._client = httpx.AsyncClient(
+        self._client = httpx2.AsyncClient(
             base_url=normalized_api_base_url.rstrip("/") + "/",
-            timeout=httpx.Timeout(settings.timeout_seconds),
+            timeout=httpx2.Timeout(settings.timeout_seconds),
             headers={"email": settings.email},
             follow_redirects=False,
             transport=transport,
@@ -357,10 +369,6 @@ class SslLabsClient:
 
     async def info(self) -> dict[str, Any]:
         response = await self._client.get("info")
-        if response.status_code in {400, 441}:
-            body = response.text.lower()
-            if "not registered" in body or "not yet registered" in body or "register api" in body:
-                raise SslLabsEmailNotRegisteredError("SSL Labs email is not registered.")
         return self._decode_response(response)
 
     async def register(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -387,7 +395,7 @@ class SslLabsClient:
         return self._decode_response(response)
 
     @staticmethod
-    def _decode_response(response: httpx.Response) -> dict[str, Any]:
+    def _decode_response(response: httpx2.Response) -> dict[str, Any]:
         if len(response.content) > _MAX_SSL_LABS_RESPONSE_BYTES:
             raise SslLabsClientError("SSL Labs response is too large.")
         if response.status_code == 429:
@@ -410,7 +418,7 @@ class SslLabsClient:
             )
         if response.status_code == 400:
             body = response.text.lower()
-            if "not yet registered" in body or "register api" in body:
+            if "not registered" in body or "not yet registered" in body or "register api" in body:
                 raise SslLabsEmailNotRegisteredError(
                     "SSL Labs email is not yet registered. Registration required."
                 )
@@ -496,18 +504,34 @@ class SslLabsService:
         *,
         target_id: int,
         frequency: SslLabsScheduleFrequency | None,
-    ) -> None:
+    ) -> SslLabsScheduleUpdateResult:
+        """Persist the target schedule and queue a scan when enabling it on a stale result."""
         session_factory = get_session_factory()
         async with session_factory() as session:
             row = await ssllabs_repository.get_target_with_site(session, target_id)
             if row is None:
                 raise SslLabsServiceError("SSL Labs target not found.")
             target, _site = row
+            latest_scan = None
             if frequency is not None:
                 validate_ssllabs_host(target.host)
+                latest_scan = await ssllabs_repository.get_latest_scan_for_target(session, target_id)
             target.schedule_frequency = frequency
             target.next_scheduled_at = _next_scheduled_at_for_target(target, datetime.now(UTC))
             await session.commit()
+
+        if frequency is None:
+            return SslLabsScheduleUpdateResult()
+        completed_at = latest_scan.completed_at if latest_scan is not None else None
+        if completed_at is not None and next_schedule_time(frequency, completed_at) > datetime.now(UTC):
+            return SslLabsScheduleUpdateResult()
+
+        try:
+            await self.request_scan(target_id=target_id, force_new=False)
+        except (SslLabsServiceError, ValueError) as exc:
+            logger.warning("Could not queue initial SSL Labs scan for target %s: %s", target_id, exc)
+            return SslLabsScheduleUpdateResult(auto_scan_failed=True)
+        return SslLabsScheduleUpdateResult(auto_scan_queued=True)
 
     async def request_scan(
         self,
@@ -543,7 +567,6 @@ class SslLabsService:
                             status=active_scan.status,
                         )
 
-            session_factory = get_session_factory()
             async with session_factory() as session:
                 row = await ssllabs_repository.get_target_with_site(session, target_id)
                 if row is None:
@@ -608,7 +631,9 @@ class SslLabsService:
             return SslLabsScanRequestResult(scan_id=scan.id, host=scan.host, created=True, status=scan.status)
 
     def _discard_scan_task(self, target_id: int, task: asyncio.Task[None]) -> None:
-        self._active_tasks.pop(target_id, None)
+        # A superseded task must not evict the newer one registered under the same target.
+        if self._active_tasks.get(target_id) is task:
+            self._active_tasks.pop(target_id, None)
 
         if task.cancelled():
             return
@@ -688,16 +713,12 @@ class SslLabsService:
                 elif target.next_scheduled_at is None:
                     target.next_scheduled_at = _next_scheduled_at_for_target(target, now)
                 elif target.next_scheduled_at <= now:
-                    jitter_key = f"{getattr(target, 'site_id', 'unknown')}:{getattr(target, 'host', 'unknown')}"
+                    jitter_key, max_jitter = _schedule_jitter(target, target.schedule_frequency)
                     target.next_scheduled_at = next_schedule_time(
                         target.schedule_frequency,
                         target.next_scheduled_at,
                         jitter_key=jitter_key,
-                        max_jitter=(
-                            _MONTHLY_SCHEDULE_JITTER
-                            if target.schedule_frequency == "monthly"
-                            else _WEEKLY_SCHEDULE_JITTER
-                        ),
+                        max_jitter=max_jitter,
                         minimum_after=now,
                         reference_includes_jitter=True,
                     )
@@ -736,8 +757,6 @@ class SslLabsService:
                 host = validate_ssllabs_host(target.host)
                 email = await get_ssllabs_email(session)
 
-            if not email:
-                raise SslLabsServiceError("SSL Labs email is not configured.")
             client = SslLabsClient(self._client_settings_from(settings, email=email))
 
             await self._mark_scan_state(target_id=target_id, scan_id=scan_id, payload={"host": host}, status="queued")
@@ -772,7 +791,7 @@ class SslLabsService:
                     max_age_hours = None
                     await self._sleep_or_shutdown(exc.retry_after_seconds)
                     continue
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                except (httpx2.TimeoutException, httpx2.TransportError) as exc:
                     retry_seconds = _RUNNING_POLL_SECONDS * 3
                     retry_at = datetime.now(UTC) + timedelta(seconds=retry_seconds)
                     logger.warning("Temporary SSL Labs request failure for %s: %s", host, exc)
@@ -859,7 +878,7 @@ class SslLabsService:
                 error_code="ValueError",
                 error_message="Invalid SSL Labs target.",
             )
-        except httpx.HTTPError:
+        except httpx2.HTTPError:
             logger.warning("SSL Labs scan failed for %s: request failed", host)
             await self._mark_scan_state(
                 target_id=target_id,
@@ -928,16 +947,9 @@ class SslLabsService:
 ssllabs_service = SslLabsService()
 
 
-def _as_utc(value: datetime) -> datetime:
-    """Return *value* as UTC, treating naive datetimes as UTC rather than local time."""
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def _week_bucket(value: datetime) -> str:
     """Return the ISO date (YYYY-MM-DD) of the Monday that starts the week containing *value*."""
-    utc = _as_utc(value)
+    utc = ensure_aware_utc(value)
     monday = utc.date() - timedelta(days=utc.isoweekday() - 1)
     return monday.isoformat()
 
@@ -1001,8 +1013,8 @@ async def build_rank_history(
 
     entries = await ssllabs_repository.list_rank_history_since(session, since=since)
 
-    # host -> {week_monday -> (recorded_at, grade)}; keep the latest sample per week.
-    by_host: dict[str, dict[str, tuple[datetime, str]]] = {}
+    # host -> {week_monday -> (recorded_at, grade, rank)}; keep the latest sample per week.
+    by_host: dict[str, dict[str, tuple[datetime, str, int]]] = {}
     for entry in entries:
         rank = grade_to_rank(entry.grade)
         if rank is None:
@@ -1011,13 +1023,13 @@ async def build_rank_history(
         week_map = by_host.setdefault(entry.host, {})
         existing = week_map.get(week)
         if existing is None or entry.recorded_at >= existing[0]:
-            week_map[week] = (entry.recorded_at, entry.grade)
+            week_map[week] = (entry.recorded_at, entry.grade, rank)
 
     series: list[SslLabsRankSeries] = []
     for host in sorted(by_host):
         points = [
-            SslLabsRankPoint(date=week, grade=grade, rank=grade_to_rank(grade) or 0)
-            for week, (_recorded_at, grade) in sorted(by_host[host].items())
+            SslLabsRankPoint(date=week, grade=grade, rank=rank)
+            for week, (_recorded_at, grade, rank) in sorted(by_host[host].items())
         ]
         series.append(SslLabsRankSeries(host=host, points=points))
 

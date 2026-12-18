@@ -13,6 +13,8 @@ from typing import Any
 _MAX_JSON_BYTES = 256 * 1024
 _MAX_JSON_DEPTH = 32
 _DEFAULT_MAX_EXPIRY_DAYS = 365
+# Settings validate the bootstrap admin email with this pattern before the User entity sees it.
+SIMPLE_EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
 
 def split_csv(

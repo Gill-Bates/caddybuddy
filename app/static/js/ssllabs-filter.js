@@ -184,7 +184,9 @@
             }
 
             for (const button of quickFilterButtons) {
-                button.classList.toggle("is-active", button.dataset.ssllabsFilterPreset === activePreset);
+                const isActive = button.dataset.ssllabsFilterPreset === activePreset;
+                button.classList.toggle("is-active", isActive);
+                button.setAttribute("aria-pressed", String(isActive));
             }
         };
 

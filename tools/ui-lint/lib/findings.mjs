@@ -32,6 +32,7 @@ import {
     MANAGEMENT_TABLE_ROW_MAX_HEIGHT_PX,
     MANAGEMENT_TABLE_ROW_TARGET_PX,
     MANAGEMENT_TABLE_ROW_TOLERANCE_PX,
+    SENSITIVE_QUERY_PARAM_RE,
     SSLLABS_MOBILE_CARD_MIN_BORDER_RADIUS_PX,
     VISUAL_DRIFT_THRESHOLD,
 } from './constants.mjs';
@@ -42,12 +43,9 @@ const CARD_HEADER_PADDING_LEFT_MAX_PX = 20;
 const DUPLICATE_REQUEST_THRESHOLD = 3;
 const EVENT_STREAM_PATH = '/api/v1/events';
 const LAYOUT_SHIFT_UNSUPPORTED_MESSAGE = 'Ignoring unsupported entryTypes: layout-shift.';
-// WebKit screenshots with `animations: 'disabled'` inject an unnonced stylesheet
-// into the page, which the app's strict style-src policy correctly rejects. The
-// violation therefore belongs to the harness, not to the audited page — and
-// Chromium/Firefox keep reporting genuine style-src violations of this wording.
+// WebKit screenshots with `animations: 'disabled'` inject an unnonced stylesheet that style-src
+// rejects, so that violation is the harness's; Chromium/Firefox still report genuine ones.
 const WEBKIT_SCREENSHOT_STYLE_CSP_MESSAGE = 'Refused to apply a stylesheet because its hash, its nonce';
-const SENSITIVE_QUERY_PARAM_RE = /(?:token|secret|key|password|passwd|csrf|session|auth)/i;
 
 
 function detectViewContext(name) {
@@ -202,6 +200,12 @@ export function summarizeFindings(result) {
         actionGapMismatches: [],
         cellPaddingMismatches: [],
     });
+    ensureObject(metrics, 'editorToolbar', {
+        present: false,
+        touchSized: false,
+        toolSizeMismatches: [],
+        splitGroups: [],
+    });
     ensureObject(metrics, 'ssllabsMobileCardLayout', {
         present: false,
         rowCount: 0,
@@ -316,6 +320,8 @@ export function summarizeFindings(result) {
     for (const key of ['controlSizeMismatches', 'toolbarHeightMismatches', 'actionGapMismatches', 'cellPaddingMismatches']) {
         ensureArray(metrics.tableRhythm, key);
     }
+    ensureArray(metrics.editorToolbar, 'toolSizeMismatches');
+    ensureArray(metrics.editorToolbar, 'splitGroups');
     ensureArray(metrics.ssllabsMobileCardLayout, 'issues');
 
     ensureObject(report, 'diff', { ratio: 0, sizeMismatch: false });
@@ -505,6 +511,9 @@ export function summarizeFindings(result) {
     if (tableRhythm.toolbarHeightMismatches.length) pushHard(`tableToolbarHeights=${tableRhythm.toolbarHeightMismatches.length}`);
     if (tableRhythm.actionGapMismatches.length) pushHard(`tableActionGaps=${tableRhythm.actionGapMismatches.length}`);
     if (tableRhythm.cellPaddingMismatches.length) pushHard(`tableCellPadding=${tableRhythm.cellPaddingMismatches.length}`);
+    const { editorToolbar } = metrics;
+    if (editorToolbar.toolSizeMismatches.length) pushHard(`editorToolSizes=${editorToolbar.toolSizeMismatches.length}`);
+    if (editorToolbar.splitGroups.length) pushHard(`editorToolGroupsSplit=${editorToolbar.splitGroups.length}`);
     if (
         isMobile
         && metrics.ssllabsMobileCardLayout.present

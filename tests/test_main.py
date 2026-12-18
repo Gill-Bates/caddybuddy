@@ -74,27 +74,22 @@ class MainModuleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(main_module._safe_rate_limit_redirect_path(request), "/")
 
-    async def test_handle_rate_limit_exceeded_awaits_async_api_handler(self) -> None:
+    async def test_handle_rate_limit_exceeded_returns_json_for_api(self) -> None:
         request = _request("/api/sites")
-
-        async def _async_handler(_request, _exc):
-            return "handled"
-
-        with patch.object(main_module, "_rate_limit_exceeded_handler", new=_async_handler):
-            response = await main_module._handle_rate_limit_exceeded(request, SimpleNamespace())
-
-        self.assertEqual(response, "handled")
+        response = await main_module._handle_rate_limit_exceeded(
+            request, main_module.RateLimitExceededError(7, "5/minute")
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["retry-after"], "7")
 
     async def test_handle_rate_limit_exceeded_treats_json_accept_as_api(self) -> None:
         request = _request("/login", accept="application/json")
 
-        async def _async_handler(_request, _exc):
-            return "handled"
-
-        with patch.object(main_module, "_rate_limit_exceeded_handler", new=_async_handler):
-            response = await main_module._handle_rate_limit_exceeded(request, SimpleNamespace())
-
-        self.assertEqual(response, "handled")
+        response = await main_module._handle_rate_limit_exceeded(
+            request, main_module.RateLimitExceededError(7, "5/minute")
+        )
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.headers["retry-after"], "7")
 
     async def test_handle_rate_limit_exceeded_degrades_gracefully_without_session(self) -> None:
         request = _request("/login")
@@ -185,6 +180,27 @@ class MainModuleTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"ok": True})
+
+    def test_startup_gate_blocks_only_caddy_changing_onboarding_posts(self) -> None:
+        app = FastAPI()
+        app.state.caddy_reconcile_ready = False
+        paths = ("execute", "enable-admin-api", "location", "mode", "preflight")
+        for name in paths:
+
+            async def handler() -> dict[str, bool]:
+                return {"ok": True}
+
+            app.post(f"/onboarding/{name}")(handler)
+
+        app.add_middleware(main_module.StartupReconcileMiddleware)
+
+        with TestClient(app) as client:
+            statuses = {name: client.post(f"/onboarding/{name}").status_code for name in paths}
+
+        self.assertEqual(
+            statuses,
+            {"execute": 503, "enable-admin-api": 503, "location": 200, "mode": 200, "preflight": 200},
+        )
 
     def test_request_aware_session_middleware_omits_secure_cookie_on_http(self) -> None:
         app = FastAPI()
@@ -454,7 +470,6 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main_module.ssllabs_service, "startup", new=AsyncMock()),
             patch.object(main_module.ssllabs_service, "shutdown", new=AsyncMock()),
             patch.object(main_module.event_bus, "shutdown", new=AsyncMock()),
-            patch.object(main_module.caddy_service, "aclose", new=AsyncMock()),
         ):
             application = FastAPI()
             async with main_module.lifespan(application):
@@ -469,6 +484,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
         # their own session rather than sharing one.
         onboard.assert_awaited_once()
         self.assertEqual(get_status.await_count, 3)
+        self.assertEqual(get_status.await_args_list[0].kwargs, {"check_admin_api": False})
         self.assertEqual(get_status.await_args_list[0].args[0], session_one)
         self.assertEqual(get_status.await_args_list[1].args[0], session_two)
         self.assertEqual(get_status.await_args_list[2].args[0], session_four)

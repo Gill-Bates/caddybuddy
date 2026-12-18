@@ -11,7 +11,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.database.session import get_db_session
 from app.dependencies.web import require_admin_api_user
 from app.models.entities import User
@@ -76,14 +76,12 @@ async def _publish_site_event(action: str, site_id: int) -> None:
         logger.exception("Failed to publish site event", extra={"action": action, "site_id": site_id})
 
 
-@router.get("/caddy/status", response_model=CaddyStatusResponse)
-@limiter.limit("30/minute")
+@router.get("/caddy/status", response_model=CaddyStatusResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def caddy_status(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddyStatusResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
     status_payload = await get_caddy_runtime_status(session)
     return CaddyStatusResponse(
@@ -97,15 +95,13 @@ async def caddy_status(
     )
 
 
-@router.post("/caddy/onboard", response_model=CaddyOnboardResponse)
-@limiter.limit("5/minute")
+@router.post("/caddy/onboard", response_model=CaddyOnboardResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def caddy_onboard(
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddyOnboardResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
     result = await onboard_caddy(session)
     if onboarding_result_should_commit(result.status):
@@ -124,15 +120,13 @@ async def caddy_onboard(
     return response_payload
 
 
-@router.post("/caddy/sync", response_model=CaddySyncResponse)
-@limiter.limit("10/minute")
+@router.post("/caddy/sync", response_model=CaddySyncResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def caddy_sync(
     request: Request,
     response: Response,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddySyncResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
     result = await sync_caddy_configuration(session)
     if sync_succeeded(result.status):
@@ -151,8 +145,7 @@ async def caddy_sync(
     return response_payload
 
 
-@router.get("/sites", response_model=list[SiteResponse])
-@limiter.limit("60/minute")
+@router.get("/sites", response_model=list[SiteResponse], dependencies=[Depends(rate_limit('60/minute'))])
 async def list_sites(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -163,16 +156,13 @@ async def list_sites(
     return [SiteResponse.model_validate(site) for site in sites]
 
 
-@router.post("/sites", response_model=SiteMutationResponse, status_code=status.HTTP_201_CREATED)
-@limiter.limit("10/minute")
+@router.post("/sites", response_model=SiteMutationResponse, status_code=status.HTTP_201_CREATED, dependencies=[Depends(rate_limit('10/minute'))])
 async def create_site(
     payload: SiteCreateRequest,
     request: Request,
-    response: Response,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteMutationResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
 
     try:
@@ -186,7 +176,6 @@ async def create_site(
     except DuplicateSiteError as exc:
         await session.rollback()
         raise HTTPException(status_code=409, detail=f"Domain '{payload.domain}' already exists.") from exc
-    await session.flush()
     site_response = SiteResponse.model_validate(site)
 
     sync_result = await _run_sync_followup(session)
@@ -202,25 +191,21 @@ async def create_site(
     return response_payload
 
 
-@router.patch("/sites/{site_id}", response_model=SiteMutationResponse)
-@limiter.limit("10/minute")
+@router.patch("/sites/{site_id}", response_model=SiteMutationResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_site(
     site_id: int,
     payload: SiteUpdateRequest,
     request: Request,
-    response: Response,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteMutationResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
     site = await site_repository.get_by_id(session, site_id)
     if site is None:
         raise HTTPException(status_code=404, detail="Site not found.")
 
-    # Domain uniqueness is enforced by SiteRepository.update() itself (locked
-    # check + IntegrityError fallback). A separate pre-check here would only
-    # add an extra full-table scan without closing the race window.
+    # SiteRepository.update() enforces domain uniqueness (locked check + IntegrityError);
+    # a pre-check here would add a full-table scan without closing the race window.
     try:
         site = await site_repository.update(
             session,
@@ -233,7 +218,6 @@ async def update_site(
     except DuplicateSiteError as exc:
         await session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    await session.flush()
     site_response = SiteResponse.model_validate(site)
 
     sync_result = await _run_sync_followup(session)
@@ -249,23 +233,19 @@ async def update_site(
     return response_payload
 
 
-@router.delete("/sites/{site_id}", response_model=SiteDeleteResponse)
-@limiter.limit("10/minute")
+@router.delete("/sites/{site_id}", response_model=SiteDeleteResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def delete_site(
     site_id: int,
     request: Request,
-    response: Response,
     session: AsyncSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteDeleteResponse:
-    # SlowAPI requires the Request parameter in the endpoint signature.
     del request
     site = await site_repository.get_by_id(session, site_id)
     if site is None:
         raise HTTPException(status_code=404, detail="Site not found.")
 
     await site_repository.delete(session, site)
-    await session.flush()
 
     sync_result = await _run_sync_followup(session)
     response_payload = SiteDeleteResponse(

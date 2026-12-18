@@ -1,6 +1,6 @@
 # API Reference
 
-CaddyBuddy generates machine-readable OpenAPI documentation directly from the running application, so the reference always matches the deployed version.
+The running application serves its own OpenAPI documentation, so the reference always matches the deployed version.
 
 ## Interactive documentation
 
@@ -10,9 +10,6 @@ CaddyBuddy generates machine-readable OpenAPI documentation directly from the ru
 | `/redoc` | ReDoc — a static, read-only rendering of the same schema. |
 | `/openapi.json` | Raw OpenAPI 3 schema, for generating clients or importing into API tools. |
 
-```bash
-open http://127.0.0.1:8000/docs
-```
 
 !!! warning "Unauthenticated schema endpoints"
     `/docs`, `/redoc`, and `/openapi.json` are served without authentication and expose the full route and schema list (but not data). Follow the [deployment rules](security.md#deployment-rules): keep the application port bound to loopback or a private network unless direct exposure is intentional.

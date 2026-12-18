@@ -8,20 +8,33 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+import nh3
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.app_settings import DEFAULTS, app_settings_repository
 from app.utils.admin_targets import validate_admin_host
 
+logger = logging.getLogger(__name__)
+
 _SIMPLE_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _UNSAFE_CADDY_API_URL_PATTERN = re.compile(r"[\x00-\x1f\x7f\\]")
 _MAX_EMAIL_LENGTH = 255
 _MAX_CADDY_API_URL_LENGTH = 2048
+_HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
+# Browsers leave empty paragraphs behind, e.g. when a list is started inside one.
+_EMPTY_PARAGRAPH_PATTERN = re.compile(r"<p>(?:\s|&nbsp;|<br>)*</p>")
+# Editor output plus a few tags usable in the no-JS textarea; everything else is stripped.
+_MAINTENANCE_PAGE_ALLOWED_TAGS = frozenset({
+    "a", "b", "blockquote", "br", "div", "em", "h1", "h2", "h3", "hr",
+    "i", "li", "ol", "p", "s", "strong", "u", "ul",
+})
+MAINTENANCE_PAGE_MAX_LENGTH = 20_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +65,8 @@ def normalize_caddy_api_url(raw_url: str) -> str:
         raise ValueError("caddy_api_url must use http or https.")
     if parsed.username or parsed.password:
         raise ValueError("caddy_api_url must not include username or password.")
-    if not parsed.hostname:
+    host = parsed.hostname
+    if not host:
         raise ValueError("caddy_api_url must include a host.")
     if parsed.path not in {"", "/"}:
         raise ValueError("caddy_api_url must not include a path.")
@@ -66,9 +80,6 @@ def normalize_caddy_api_url(raw_url: str) -> str:
     if port is None:
         raise ValueError("caddy_api_url must include an explicit port (for example :2019).")
 
-    host = parsed.hostname
-    if host is None:
-        raise ValueError("caddy_api_url must include a host.")
     try:
         validate_admin_host(host)
     except ValueError as exc:
@@ -263,9 +274,8 @@ async def set_ssllabs_email(session: AsyncSession, email: str) -> None:
     await app_settings_repository.set(session, "ssllabs_email", normalized)
 
 
-# Allowed retention windows (days) for the SSL Labs rank-history table, exposed to the
-# Settings slider. Ordered ascending; 0 means unlimited (pruning disabled) and is the
-# factory default so no history is discarded until an operator opts into pruning.
+# Retention windows (days) for the SSL Labs rank history, ascending; 0 means unlimited and is
+# the default, so no history is discarded until an operator opts into pruning.
 SSLLABS_RETENTION_DAY_VALUES: tuple[int, ...] = (0, 7, 14, 30, 90, 180, 365)
 SSLLABS_RETENTION_DEFAULT_DAYS = 0
 
@@ -292,3 +302,47 @@ async def set_ssllabs_history_retention_days(session: AsyncSession, days: int) -
         allowed = ", ".join(str(value) for value in SSLLABS_RETENTION_DAY_VALUES)
         raise ValueError(f"ssllabs_history_retention_days must be one of: {allowed}.")
     await app_settings_repository.set(session, "ssllabs_history_retention_days", str(days))
+
+
+def sanitize_maintenance_page_html(raw_html: str) -> str:
+    """Return maintenance page HTML reduced to the editor's formatting allowlist."""
+    if len(raw_html) > MAINTENANCE_PAGE_MAX_LENGTH:
+        raise ValueError(
+            f"The maintenance page must not exceed {MAINTENANCE_PAGE_MAX_LENGTH} characters."
+        )
+    cleaned = nh3.clean(
+        raw_html,
+        tags=set(_MAINTENANCE_PAGE_ALLOWED_TAGS),
+        attributes={"a": {"href"}},
+        url_schemes={"http", "https", "mailto"},
+        link_rel="noopener noreferrer",
+        strip_comments=True,
+    )
+    cleaned = _EMPTY_PARAGRAPH_PATTERN.sub("", cleaned).strip()
+    # Sanitizing can grow the markup (entity escaping, rel attributes on links).
+    if len(cleaned) > MAINTENANCE_PAGE_MAX_LENGTH:
+        raise ValueError(
+            f"The maintenance page must not exceed {MAINTENANCE_PAGE_MAX_LENGTH} characters."
+        )
+    visible_text = _HTML_TAG_PATTERN.sub("", cleaned).replace("&nbsp;", " ").strip()
+    if not visible_text:
+        raise ValueError("The maintenance page must not be empty.")
+    return cleaned
+
+
+async def get_maintenance_page_html(session: AsyncSession) -> str:
+    """Get the sanitized maintenance page body shown for stopped sites."""
+    value = await app_settings_repository.get(session, "maintenance_page_html")
+    try:
+        return sanitize_maintenance_page_html(str(value))
+    except ValueError as exc:
+        # An unusable stored value must not lock the Settings page or block deploys.
+        logger.warning("Stored maintenance page is invalid (%s); using the default page.", exc)
+        return sanitize_maintenance_page_html(DEFAULTS["maintenance_page_html"])
+
+
+async def set_maintenance_page_html(session: AsyncSession, raw_html: str) -> str:
+    """Sanitize and persist the maintenance page body; returns the stored HTML."""
+    sanitized = sanitize_maintenance_page_html(raw_html)
+    await app_settings_repository.set(session, "maintenance_page_html", sanitized)
+    return sanitized

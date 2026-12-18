@@ -37,7 +37,7 @@
                         sites.
                     </p>
                     <div class="alert alert-light border mb-3">
-                        <h6 class="alert-heading mb-2">What happens during onboarding?</h6>
+                        <h3 class="h6 alert-heading mb-2">What happens during onboarding?</h3>
                         <ol class="mb-0 ps-3">
                             <li>Your existing Caddyfile is imported and stored as a snapshot</li>
                             <li>Detected site blocks are imported into CaddyBuddy</li>
@@ -110,12 +110,14 @@
                             data-confirm-title="Deploy Caddyfile"
                             data-confirm="Save this Caddyfile and deploy it to Caddy? The configuration will be validated before deployment."
                             data-confirm-accept="Deploy" data-confirm-btn-class="btn-primary" disabled
-                            aria-disabled="true">
+                            aria-disabled="true" aria-describedby="caddyfile-save-hint">
                             <span class="save-text" data-loading-submit-label>Save &amp; Deploy</span>
                             <span class="spinner-border spinner-border-sm d-none" role="status" aria-hidden="true"
                                 data-loading-submit-spinner></span>
                         </button>
                     </div>
+                    <p class="form-text mb-0" id="caddyfile-save-hint">Save &amp; Deploy unlocks after you change the
+                        Caddyfile and it passes validation.</p>
                 </form>
             </div>
         </div>

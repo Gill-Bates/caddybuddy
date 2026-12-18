@@ -39,6 +39,35 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
             dashboard_module._cert_cache.clear()
             dashboard_module._cert_fetch_tasks.clear()
 
+    async def test_cancelled_first_caller_does_not_cause_duplicate_certificate_fetch(self) -> None:
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def fake_fetch(domain: str):
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return domain, SimpleNamespace()
+
+        with patch.object(dashboard_module, "_fetch_remote_certificate", new=fake_fetch):
+            first = asyncio.create_task(dashboard_module._get_or_start_certificate_fetch("example.com"))
+            await started.wait()
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+
+            second = asyncio.create_task(dashboard_module._get_or_start_certificate_fetch("example.com"))
+            await asyncio.sleep(0)
+            release.set()
+            domain, _info = await second
+            await asyncio.sleep(0)
+
+        self.assertEqual(domain, "example.com")
+        self.assertEqual(calls, 1)
+        self.assertNotIn("example.com", dashboard_module._cert_fetch_tasks)
+
     async def test_get_dashboard_metrics_aggregates_domains_and_certificate_counts(self) -> None:
         sites = [
             SimpleNamespace(domain="valid.example.com", enabled=True),
@@ -568,6 +597,28 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(info.checked_at)
         self.assertIn("boom", info.error_message or "")
 
+    async def test_get_certificate_info_for_domains_remote_handles_base_exceptions(self) -> None:
+        class _FatalFetch(BaseException):
+            pass
+
+        with patch.object(
+            dashboard_module,
+            "_get_or_start_certificate_fetch",
+            new=AsyncMock(side_effect=_FatalFetch("stop")),
+        ):
+            result = await dashboard_module.get_certificate_info_for_domains_remote(["example.com"])
+        self.assertEqual(result["example.com"].status, "error")
+
+        with (
+            patch.object(
+                dashboard_module,
+                "_get_or_start_certificate_fetch",
+                new=AsyncMock(side_effect=asyncio.CancelledError()),
+            ),
+            self.assertRaises(asyncio.CancelledError),
+        ):
+            await dashboard_module.get_certificate_info_for_domains_remote(["cancelled.example.com"])
+
     async def test_get_caddy_service_metrics_returns_running_when_admin_api_is_healthy(self) -> None:
         fake_client = AsyncMock()
         fake_client.health.return_value = True
@@ -831,9 +882,11 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["example.com"].error_message, "TLS handshake failed")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 def tearDownModule() -> None:
     _ENV.restore()
+
+
+if __name__ == "__main__":
+    unittest.main()

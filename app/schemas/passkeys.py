@@ -15,9 +15,8 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.services.auth import PASSWORD_MAX_LENGTH
 
-# An attestation object carrying a full certificate chain is the largest
-# realistic payload; anything beyond this is rejected before it reaches the
-# WebAuthn parser.
+# An attestation with a full certificate chain is the largest realistic payload;
+# anything larger is rejected before it reaches the WebAuthn parser.
 MAX_CREDENTIAL_PAYLOAD_BYTES = 16384
 MAX_DEVICE_NAME_LENGTH = 100
 

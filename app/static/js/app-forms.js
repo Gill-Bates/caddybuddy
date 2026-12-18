@@ -50,6 +50,8 @@
         field.setAttribute("aria-invalid", isValid ? "false" : "true");
     };
 
+    // URL.port is "" for a scheme's default port, so an explicit :80/:443 is read from the raw string.
+    const explicitPortPattern = /^[a-z]+:\/\/(?:\[[^\]]*\]|[^/?#:]*):(\d+)(?:[/?#]|$)/i;
     const validateSettingsField = (field) => {
         if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement || field instanceof HTMLSelectElement)) {
             return true;
@@ -77,10 +79,10 @@
                         message = "caddy_api_url must not include query or fragment.";
                     } else if (parsed.hash) {
                         message = "caddy_api_url must not include query or fragment.";
-                    } else if (!parsed.port) {
+                    } else if (!parsed.port && !explicitPortPattern.test(normalizedValue)) {
                         message = "caddy_api_url must include an explicit port (for example :2019).";
                     } else {
-                        const port = Number.parseInt(parsed.port, 10);
+                        const port = Number.parseInt(parsed.port || explicitPortPattern.exec(normalizedValue)[1], 10);
                         if (!Number.isInteger(port) || port < 1 || port > 65535) {
                             message = "caddy_api_url has an invalid port.";
                         }
@@ -102,10 +104,10 @@
                 message = "ssllabs_email must be a valid email address.";
             }
         } else if (field.name === "new_password" && rawValue !== "") {
-            const hasLowercase = /[a-z]/u.test(rawValue);
-            const hasUppercase = /[A-Z]/u.test(rawValue);
+            const hasLowercase = /\p{Ll}/u.test(rawValue);
+            const hasUppercase = /\p{Lu}/u.test(rawValue);
             const hasDigit = /\d/u.test(rawValue);
-            const hasSpecial = /[^\p{L}\d]/u.test(rawValue);
+            const hasSpecial = App.hasSpecialCharacter(rawValue);
 
             if (rawValue.length < minimumPasswordLength) {
                 message = passwordPolicyMessage;
@@ -249,7 +251,7 @@
             const snapshot = () => snapshotFields(fields);
 
             let lastSavedState = snapshot();
-            form.dataset.lastSavedSerializedState = lastSavedState;
+            form.dataset.lastSavedSerializedState = App.serializeComparableFormState(form);
             updateDependentControls();
 
             const saveForm = async () => {
@@ -257,6 +259,7 @@
                 if (submittedState === lastSavedState) {
                     return;
                 }
+                const submittedComparableState = App.serializeComparableFormState(form);
                 if (isSaving) {
                     saveQueued = true;
                     return;
@@ -306,7 +309,10 @@
                     }
 
                     lastSavedState = submittedState;
-                    form.dataset.lastSavedSerializedState = submittedState;
+                    form.dataset.lastSavedSerializedState = submittedComparableState;
+                    if (form.matches("form[data-ssllabs-email-form]")) {
+                        document.dispatchEvent(new CustomEvent("caddybuddy:ssllabs-email-saved"));
+                    }
 
                     const caddyUrlField = fields.find((f) => f.name === "caddy_api_url");
                     if (caddyUrlField instanceof HTMLInputElement) {
@@ -392,7 +398,7 @@
         }
     };
 
-    const domainTokenPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$/;
+    const domainTokenPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
     const normalizeDomainToken = (value) => {
         const rawValue = String(value || "").trim().replace(/\.+$/u, "");
@@ -621,11 +627,21 @@
                 }
             });
 
+            // The browser restores the hidden value to its default on reset; rebuild the chips from it.
+            container.closest("form")?.addEventListener("reset", () => {
+                queueMicrotask(() => {
+                    domains = [...new Set(splitDomainTokenInput(hiddenInput.defaultValue)
+                        .map((token) => normalizeDomainToken(token))
+                        .filter((token) => token !== null))];
+                    setError("");
+                    renderTags();
+                    updateHiddenValue();
+                });
+            });
             renderTags();
             updateHiddenValue();
         }
     };
-
     const serializeSiteConfigFormState = (form) => {
         const formData = new FormData(form);
         const entries = [];
@@ -918,16 +934,25 @@
         const getDataRows = () => Array.from(tbody.querySelectorAll("tr:not(.sites-search-empty)"))
             .filter((row) => !row.querySelector("td[colspan]"));
 
+        const stateFilter = document.querySelector("[data-sites-state-filter]");
+        const getRowState = (row) => {
+            const dot = row.querySelector(".site-status-dot");
+            if (dot?.classList.contains("status-dot--online")) {
+                return "running";
+            }
+            return dot?.classList.contains("status-dot--maintenance") ? "stopped" : "disabled";
+        };
         const applyFilter = () => {
             const q = input.value.trim().toLowerCase();
+            const state = stateFilter instanceof HTMLSelectElement ? stateFilter.value : "";
             const rows = getDataRows();
             let visibleCount = 0;
-
             for (const row of rows) {
                 const name = row.querySelector(".fw-semibold")?.textContent?.toLowerCase() ?? "";
                 const domains = Array.from(row.querySelectorAll(".site-domain-badge"))
                     .map((el) => el.textContent.trim().toLowerCase());
-                const matches = !q || name.includes(q) || domains.some((d) => d.includes(q));
+                const matches = (!q || name.includes(q) || domains.some((d) => d.includes(q)))
+                    && (!state || getRowState(row) === state);
                 if (matches) {
                     delete row.dataset.searchHidden;
                     visibleCount++;
@@ -937,7 +962,8 @@
             }
 
             let emptyRow = tbody.querySelector(".sites-search-empty");
-            if (q && visibleCount === 0) {
+            const filtered = q !== "" || state !== "";
+            if (filtered && visibleCount === 0) {
                 if (!emptyRow) {
                     emptyRow = document.createElement("tr");
                     emptyRow.className = "sites-search-empty";
@@ -954,7 +980,7 @@
 
             if (countEl instanceof HTMLElement) {
                 const total = rows.length;
-                countEl.textContent = q
+                countEl.textContent = filtered
                     ? `${visibleCount} of ${total}`
                     : `${total} configured`;
             }
@@ -965,11 +991,10 @@
             clearTimeout(debounceTimer);
             debounceTimer = window.setTimeout(applyFilter, 180);
         });
+        stateFilter?.addEventListener("change", applyFilter);
     };
 
-    // On small screens the create/edit site form is relocated into a Bootstrap
-    // modal that is opened automatically when an existing site is being edited.
-    // On larger screens it stays inline.
+    // On small screens the site form moves into a Bootstrap modal; larger screens keep it inline.
     App.initializeSiteFormModal = () => {
         const section = document.querySelector(".app-page--sites");
         const modalElement = document.getElementById("site-form-modal");
@@ -1026,6 +1051,7 @@
         const cleanupSiteFormModal = () => {
             mobileQuery.removeEventListener("change", placeForViewport);
             document.removeEventListener("click", handleOpenClick);
+            modalElement.removeEventListener("hidden.bs.modal", handleModalHidden);
             window.removeEventListener("beforeunload", cleanupSiteFormModal);
             delete section.dataset.siteFormModalInitialized;
             if (section.siteFormModalCleanup === cleanupSiteFormModal) {
@@ -1033,6 +1059,14 @@
             }
         };
 
+        // Dismissing the edit modal on mobile must not leave /sites?site_id=N with the form pre-filled.
+        const handleModalHidden = () => {
+            const sitesUrl = section.dataset.sitesPageUrl;
+            if (section.hasAttribute("data-site-form-open") && mobileQuery.matches && sitesUrl) {
+                window.location.assign(sitesUrl);
+            }
+        };
+        modalElement.addEventListener("hidden.bs.modal", handleModalHidden);
         section.siteFormModalCleanup = cleanupSiteFormModal;
         mobileQuery.addEventListener("change", placeForViewport);
 
@@ -1046,6 +1080,34 @@
         }
     };
 
+    // Disabled buttons receive no hover or tap, so their reason is shown by a popover on a focusable wrapper.
+    App.initializeSiteActionHints = () => {
+        const Popover = window.bootstrap?.Popover;
+        if (!Popover) {
+            return;
+        }
+        for (const hint of document.querySelectorAll("[data-site-action-hint]")) {
+            if (!(hint instanceof HTMLElement) || !App.markInitialized(hint, "siteActionHintInitialized")) {
+                continue;
+            }
+            const popover = new Popover(hint, {
+                content: hint.dataset.siteActionHint || "",
+                placement: "left",
+                trigger: "manual",
+                container: "body",
+            });
+            hint.addEventListener("click", () => popover.toggle());
+            hint.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    popover.toggle();
+                } else if (event.key === "Escape") {
+                    popover.hide();
+                }
+            });
+            hint.addEventListener("blur", () => popover.hide());
+        }
+    };
     App.initializeCaddyfileForms = () => {
         for (const form of document.querySelectorAll("form[data-caddyfile-config-form]")) {
             if (!(form instanceof HTMLFormElement) || form.dataset.caddyfileConfigInitialized === "true") {

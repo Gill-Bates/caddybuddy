@@ -1,2 +1,3 @@
-# Trivy vulnerability ignore file.
-# Only temporary suppressions are allowed.
+# Trivy ignore list (no accepted exceptions at present).
+# Every entry needs a comment with the reason and an expiry, e.g.:
+# CVE-2024-12345 exp:2026-12-31

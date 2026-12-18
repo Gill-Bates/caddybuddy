@@ -5,7 +5,7 @@
 Check the logs:
 
 ```bash
-docker compose -f docker/docker-compose.yml.example logs caddybuddy
+docker compose -f docker/docker-compose.yaml logs caddybuddy
 ```
 
 Verify that `CB_SECRET_KEY` is set and sufficiently long, the `data` directory is writable, and `/etc/caddy/Caddyfile` is a file rather than a directory.
@@ -67,13 +67,13 @@ Do not bind the Admin API to `0.0.0.0` to work around this, because that can exp
 
 ## The Caddyfile mount is a directory
 
-Stop the container, remove the mistakenly created directory, create the file, and start again:
+A volume entry in the short `source:target` form creates a missing source as a directory. The shipped Compose file uses the long form and fails to start instead. Stop the container, remove the mistakenly created directory, create the file, and start again:
 
 ```bash
-docker compose -f docker/docker-compose.yml.example down
+docker compose -f docker/docker-compose.yaml down
 sudo rm -rf /etc/caddy/Caddyfile
 sudo install -m 0644 /dev/null /etc/caddy/Caddyfile
-docker compose -f docker/docker-compose.yml.example up -d
+docker compose -f docker/docker-compose.yaml up -d
 ```
 
 Review the file path before running `rm -rf`.
@@ -81,6 +81,8 @@ Review the file path before running `rm -rf`.
 ## Certificate data is missing
 
 Confirm that Caddy's storage directory is mounted into CaddyBuddy and that the container user can read it. Custom Caddy storage locations require the matching `CB_CADDY_CERTIFICATES_PATH`.
+
+At start, the container grants the CaddyBuddy user (UID 1000) read access to the certificates. A force renewal deletes certificate artifacts and therefore also needs write access for that user, for example by running Caddy and CaddyBuddy under a shared UID or group. Without it, the force renewal fails with a permission error.
 
 ## SSL Labs scans fail
 

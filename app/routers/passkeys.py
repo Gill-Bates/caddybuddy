@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.database.session import get_db_session
 from app.dependencies.web import (
     initialize_pending_otp_session,
@@ -73,8 +73,7 @@ def _ceremony_http_error(exc: PasskeyError, *, unauthenticated: bool) -> HTTPExc
     return HTTPException(status_code=500, detail="The passkey operation failed.")
 
 
-@router.post("/register/start", response_model=PasskeyOptionsResponse)
-@limiter.limit("10/minute")
+@router.post("/register/start", response_model=PasskeyOptionsResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def start_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationStartRequest,
@@ -92,8 +91,7 @@ async def start_passkey_registration(
     return PasskeyOptionsResponse(options=options)
 
 
-@router.post("/register/finish", response_model=PasskeyRegistrationFinishResponse)
-@limiter.limit("10/minute")
+@router.post("/register/finish", response_model=PasskeyRegistrationFinishResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def finish_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationFinishRequest,
@@ -118,8 +116,7 @@ async def finish_passkey_registration(
     )
 
 
-@router.post("/login/start", response_model=PasskeyOptionsResponse)
-@limiter.limit("10/minute;60/hour")
+@router.post("/login/start", response_model=PasskeyOptionsResponse, dependencies=[Depends(rate_limit('10/minute')), Depends(rate_limit('60/hour'))])
 async def start_passkey_login(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -138,8 +135,7 @@ async def start_passkey_login(
     return PasskeyOptionsResponse(options=options)
 
 
-@router.post("/login/finish", response_model=PasskeyLoginFinishResponse)
-@limiter.limit("5/minute;20/hour")
+@router.post("/login/finish", response_model=PasskeyLoginFinishResponse, dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
 async def finish_passkey_login(
     request: Request,
     payload: PasskeyAuthenticationFinishRequest,

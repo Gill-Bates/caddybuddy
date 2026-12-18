@@ -50,6 +50,6 @@ The CaddyBuddy FastAPI application package — the only package actually distrib
 - All subpackages listed above interlink per the layering described; `main.py` is the composition root that wires them together.
 
 ### External
-- `fastapi`, `sqlalchemy`, `aiosqlite`, `pydantic`/`pydantic-settings`, `jinja2`, `slowapi`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3`, `httpx`.
+- `fastapi`, `sqlalchemy`, `aiosqlite`, `pydantic`/`pydantic-settings`, `jinja2`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3`, `httpx2`.
 
 <!-- MANUAL: -->

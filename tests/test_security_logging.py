@@ -18,7 +18,7 @@ from app.utils.security_logging import log_authentication_failure
 
 class SecurityLoggingTests(unittest.TestCase):
     def test_compose_example_does_not_trust_every_forwarded_client(self) -> None:
-        compose = Path("docker/docker-compose.yml.example").read_text(encoding="utf-8")
+        compose = Path("docker/docker-compose.yaml").read_text(encoding="utf-8")
 
         self.assertIn("FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}", compose)
         self.assertNotIn('FORWARDED_ALLOW_IPS: "*"', compose)

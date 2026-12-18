@@ -17,7 +17,7 @@ const MAX_LENGTH_ATTRIBUTE = "maxlength";
 const SEARCH_MATCH_BACKGROUND = "var(--bs-warning-bg-subtle)";
 const SEARCH_MATCH_SELECTED_BACKGROUND = "var(--bs-primary-bg-subtle)";
 
-// Module-level WeakMap keeps EditorView off the DOM element (Finding 6).
+// Module-level WeakMap keeps EditorView off the DOM element.
 const editorViews = new WeakMap();
 
 const getCspNonce = () => {
@@ -65,7 +65,7 @@ const caddyDirectiveCompletions = [
     "uri",
 ];
 
-// Pre-computed once; not recreated on every keystroke (Finding 7).
+// Pre-computed once; not recreated on every keystroke.
 const caddyCompletionOptions = caddyDirectiveCompletions.map((label) => ({
     label,
     type: "keyword",
@@ -140,7 +140,7 @@ const readOnlyExtensions = (textarea) => {
 
 const maxLengthExtension = (textarea) => {
     const maxLength = Number.parseInt(textarea.getAttribute(MAX_LENGTH_ATTRIBUTE) || "", 10);
-    // Treat maxlength="0" as a real zero limit; only skip when absent or negative (Finding 1).
+    // Treat maxlength="0" as a real zero limit; only skip when absent or negative.
     if (!Number.isFinite(maxLength) || maxLength < 0) {
         return [];
     }
@@ -195,7 +195,7 @@ const createEditor = (textarea) => {
             }
 
             textarea.value = update.state.doc.toString();
-            // Clear validation error state when the user edits (Finding 4).
+            // Clear validation error state when the user edits.
             update.view.contentDOM.removeAttribute("aria-invalid");
             update.view.contentDOM.removeAttribute("aria-description");
             dispatchTextareaInput(textarea);
@@ -215,7 +215,6 @@ const createEditor = (textarea) => {
         }),
     });
 
-    // Helper to push a value into CodeMirror from outside (Finding 2).
     const setEditorValue = (value) => {
         const currentValue = view.state.doc.toString();
         if (currentValue === value) {
@@ -231,7 +230,7 @@ const createEditor = (textarea) => {
         });
     };
 
-    // Mirror ARIA attributes from the hidden textarea onto the visible editor (Finding 5).
+    // Mirror ARIA attributes from the hidden textarea onto the visible editor.
     const describedBy = textarea.getAttribute("aria-describedby");
     if (describedBy) {
         view.contentDOM.setAttribute("aria-describedby", describedBy);
@@ -245,20 +244,22 @@ const createEditor = (textarea) => {
     view.contentDOM.setAttribute("aria-multiline", "true");
     view.contentDOM.setAttribute("aria-label", getLabelText(textarea) || "Caddy configuration editor");
 
-    // Named handler references are required for later removal (Finding 3).
+    // Named handler references are required for later removal.
     const syncTextareaValue = () => {
         textarea.value = view.state.doc.toString();
     };
 
     const handleReset = () => {
         // After reset, the textarea value is restored to its default by the browser;
-        // sync that value back into CodeMirror (Finding 2).
+        // sync that value back into CodeMirror.
         queueMicrotask(() => setEditorValue(textarea.value));
     };
 
+    // Programmatic writes (e.g. formatted text after Validate) announce themselves with an input event.
+    const handleTextareaInput = () => setEditorValue(textarea.value);
     const handleInvalid = (event) => {
         event.preventDefault();
-        // Mirror validation failure visually on the editor for AT users (Finding 4).
+        // Mirror validation failure visually on the editor for AT users.
         view.contentDOM.setAttribute("aria-invalid", "true");
         view.contentDOM.setAttribute(
             "aria-description",
@@ -267,7 +268,7 @@ const createEditor = (textarea) => {
         view.focus();
     };
 
-    // Only intercept plain label clicks; leave modifier-key combos alone (Finding 8).
+    // Only intercept plain label clicks; leave modifier-key combos alone.
     const handleLabelClick = (event) => {
         if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
             return;
@@ -284,6 +285,7 @@ const createEditor = (textarea) => {
     }
 
     textarea.addEventListener("invalid", handleInvalid);
+    textarea.addEventListener("input", handleTextareaInput);
 
     for (const label of textarea.labels || []) {
         label.addEventListener("click", handleLabelClick);
@@ -294,7 +296,6 @@ const createEditor = (textarea) => {
     textarea.tabIndex = -1;
     textarea.after(view.dom);
 
-    // Expose a destroy function for full cleanup on unmount (Finding 3).
     textarea.caddyBuddyDestroyCodeMirror = () => {
         if (form) {
             form.removeEventListener("submit", syncTextareaValue);
@@ -302,6 +303,7 @@ const createEditor = (textarea) => {
         }
 
         textarea.removeEventListener("invalid", handleInvalid);
+        textarea.removeEventListener("input", handleTextareaInput);
 
         for (const label of textarea.labels || []) {
             label.removeEventListener("click", handleLabelClick);
@@ -313,7 +315,6 @@ const createEditor = (textarea) => {
         delete textarea.dataset.codemirrorInitialized;
     };
 
-    // Store via WeakMap rather than as a raw DOM property (Finding 6).
     editorViews.set(textarea, view);
     textarea.dataset.codemirrorInitialized = "true";
     return view;
@@ -328,7 +329,6 @@ export function initialize() {
     }
 }
 
-// Named export so callers don't need to reach into DOM custom properties (Finding 6).
 export function getEditorView(textarea) {
     return editorViews.get(textarea) ?? null;
 }

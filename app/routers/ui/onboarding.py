@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
@@ -37,7 +39,7 @@ from app.services.runtime_settings import (
     suggest_caddyfile_path,
 )
 
-from ._common import require_admin, validated_csrf_form
+from ._common import parse_checkbox, require_admin, validated_csrf_form
 
 router = APIRouter()
 
@@ -57,7 +59,7 @@ async def onboarding_page(
 
     caddy_config = await get_caddy_config(session)
     ssllabs_email = await get_ssllabs_email(session)
-    default_runtime_location = state.runtime_location or detect_runtime_location()
+    default_runtime_location = state.runtime_location or await asyncio.to_thread(detect_runtime_location)
     settings = get_settings()
     suggested_caddyfile_path = (
         state.caddyfile_path
@@ -107,8 +109,7 @@ async def onboarding_page(
     )
 
 
-@router.post("/onboarding/location")
-@limiter.limit("10/minute")
+@router.post("/onboarding/location", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_location_action(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -132,8 +133,7 @@ async def onboarding_location_action(
     return redirect_to("/onboarding")
 
 
-@router.post("/onboarding/mode")
-@limiter.limit("10/minute")
+@router.post("/onboarding/mode", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_mode_action(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -168,8 +168,7 @@ async def onboarding_mode_action(
     return redirect_to("/onboarding")
 
 
-@router.post("/onboarding/preflight")
-@limiter.limit("10/minute")
+@router.post("/onboarding/preflight", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_preflight_action(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -199,8 +198,7 @@ async def onboarding_preflight_action(
     return redirect_to("/onboarding")
 
 
-@router.post("/onboarding/enable-admin-api")
-@limiter.limit("5/minute")
+@router.post("/onboarding/enable-admin-api", dependencies=[Depends(rate_limit('5/minute'))])
 async def onboarding_enable_admin_api_action(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -231,8 +229,7 @@ async def onboarding_enable_admin_api_action(
     return redirect_to("/onboarding")
 
 
-@router.post("/onboarding/execute")
-@limiter.limit("5/minute")
+@router.post("/onboarding/execute", dependencies=[Depends(rate_limit('5/minute'))])
 async def onboarding_execute_action(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -245,7 +242,7 @@ async def onboarding_execute_action(
     try:
         state = await execute_onboarding(
             session,
-            exclusive_manager_confirmed=str(form.get("exclusive_manager_confirmed", "")).lower() == "on",
+            exclusive_manager_confirmed=parse_checkbox(form.get("exclusive_manager_confirmed")),
         )
     except ValueError as exc:
         await session.rollback()

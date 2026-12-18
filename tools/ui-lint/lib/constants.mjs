@@ -3,8 +3,6 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Shared constants for the UI lint tool.
-
 export const VISUAL_DRIFT_THRESHOLD = 0.0025;
 export const SCREENSHOT_SETTLE_MS = 800;
 export const TAB_SWITCH_SETTLE_MS = 700;
@@ -18,9 +16,8 @@ export const SIDEBAR_NAV_LINK_MOBILE_MIN_HEIGHT_PX = 48;
 export const LAYOUT_SHIFT_THRESHOLD = 0.02;
 export const CLICK_TARGET_MIN_SIZE_PX = 44;
 export const DENSE_TABLE_CLICK_TARGET_MIN_SIZE_PX = 32;
-// Inline chip remove buttons (.tag-input__remove) keep a 20px glyph with a
-// pseudo-element hit area. 32px clears WCAG 2.2 AA (24px) without the hit area
-// spilling into neighbouring chips, which a full 44px would do.
+// Chip remove buttons (.tag-input__remove) keep a 20px glyph with a pseudo-element hit area;
+// 32px clears WCAG 2.2 AA (24px) without spilling into neighbouring chips as 44px would.
 export const CHIP_REMOVE_CLICK_TARGET_MIN_SIZE_PX = 32;
 // iOS Safari auto-zooms into focused form fields rendered below 16px.
 export const TOUCH_INPUT_MIN_FONT_SIZE_PX = 16;
@@ -33,11 +30,12 @@ export const LOGIN_ERROR_SETTLE_MS = 120;
 export const LOGIN_CAPTCHA_MIN_AGE_MS = 1200;
 export const LOGIN_LOCKOUT_RESET_MS = 16000;
 export const LOGIN_TEST_STAGGER_MS = 13000;
-// Single source of truth for login-failure detection, consumed both in the
-// Node context (extractLoginFailureTextFromText, matching the raw POST /login
-// response body) and in the page context (loginFailureProbeScript, injected
-// via page.evaluate). Keep these in sync with the alert markup in
-// app/templates/login.html and the failure copy in app/routers/ui/auth.py.
+// Shared secret-name patterns for output redaction; the /g ones are used only with String.replace.
+export const SENSITIVE_QUERY_PARAM_RE = /(?:token|secret|key|password|passwd|csrf|session|auth)/i;
+export const SENSITIVE_TEXT_RE = /\b(token|secret|password|passwd|csrf|session|authorization)\b\s*[:=]\s*["']?[^"'\s]+/gi;
+export const URL_IN_TEXT_RE = /https?:\/\/[^\s"'<>]+/g;
+// Login-failure detection shared by the Node and page contexts; keep in sync with the
+// alerts in app/templates/login.html and the failure copy in app/routers/ui/auth.py.
 export const LOGIN_FAILURE_ALERT_SELECTORS = Object.freeze([
   '.app-toast-stack .toast[role="status"] .toast-body',
   '.toast[role="status"] .toast-body',
@@ -50,9 +48,8 @@ export const LOGIN_FAILURE_ALERT_SELECTORS = Object.freeze([
   '.error-message',
   '[data-testid="login-error"]',
 ]);
-// RegExp source strings (not RegExp instances, so they survive page.evaluate
-// argument serialization and JSON round-trips) used as a text fallback when
-// no selector above matches.
+// RegExp sources, not instances, so they survive page.evaluate serialization; a text
+// fallback when no selector above matches.
 export const LOGIN_FAILURE_TEXT_PATTERN_SOURCES = Object.freeze([
   'invalid credentials\\.?',
   'too many[^.]*attempts[^.]*\\.?',
@@ -61,16 +58,14 @@ export const LOGIN_FAILURE_TEXT_PATTERN_SOURCES = Object.freeze([
 ]);
 export const BADGE_FONT_SIZE_TOLERANCE_PX = 0.5;
 export const BADGE_PADDING_TOLERANCE_PX = 1;
-// Unified compact pill geometry. Single source of truth mirrored from the
-// --cb-pill-* CSS tokens (reference pill: .site-cert__days). Every app pill
-// must share this height/font-size/padding so badges stay visually uniform.
+// Pill geometry mirrored from the --cb-pill-* tokens (reference: .site-cert__days);
+// every app pill shares this height, font size and padding.
 export const PILL_MIN_HEIGHT_EXPECTED_PX = 21.6; // 1.35rem @ 16px root
 export const PILL_FONT_SIZE_EXPECTED_PX = 11.84; // 0.74rem @ 16px root
 export const PILL_PADDING_INLINE_EXPECTED_PX = 7.2; // 0.45rem @ 16px root
 export const PILL_MIN_HEIGHT_TOLERANCE_PX = 1;
-// About page value typography (Application Details / Check for Updates meta
-// tables and the Dependencies table) must render at a single shared size.
-// Reference: .about-deps-table code (Dependencies panel).
+// About value typography (meta tables and the Dependencies table) shares one size;
+// reference: .about-deps-table code.
 export const ABOUT_VALUE_FONT_SIZE_EXPECTED_PX = 14; // 0.875rem @ 16px root
 export const ABOUT_VALUE_FONT_SIZE_TOLERANCE_PX = 0.5;
 export const MODAL_DARK_DIALOG_MAX_LUMA = 0.3;
@@ -103,10 +98,8 @@ export const MOBILE_TOGGLE_CONTENT_ALIGNMENT_TOLERANCE_PX = 2;
 export const MOBILE_TOPBAR_CLEARANCE_MIN_PX = 56;
 export const MOBILE_CARD_HEADING_ALIGNMENT_TOLERANCE_PX = 8;
 export const DESKTOP_PRIMARY_PANEL_HEIGHT_TOLERANCE_PX = 3;
-// The desktop shell reserves a fixed 1.5rem (24px) footer breathing zone
-// below full-height panels (Caddyfile, Sites, SSL Labs) via .app-main's
-// padding-bottom in each body:has(.app-page--*) block. Enforce that value
-// (not just a ceiling) so the three pages cannot silently drift apart again.
+// .app-main reserves a fixed 1.5rem (24px) footer zone below the full-height panels
+// (Caddyfile, Sites, SSL Labs); enforce the exact value so the pages stay aligned.
 export const DESKTOP_VIEWPORT_PANEL_FOOTER_GAP_EXPECTED_PX = 24;
 export const DESKTOP_VIEWPORT_PANEL_FOOTER_GAP_TOLERANCE_PX = 4;
 export const SITES_FORM_CONTROL_HEIGHT_EXPECTED_PX = 50;
@@ -127,14 +120,15 @@ export const TABLE_ACTION_GAP_TOUCH_PX = 8;
 // Read-only About tables reuse --cb-table-cell-padding-block (0.375rem).
 export const TABLE_CELL_PADDING_BLOCK_PX = 6;
 export const TABLE_RHYTHM_TOLERANCE_PX = 1;
+// Maintenance editor tools are equal squares, compact under a precise pointer (switching on
+// TABLE_TOUCH_SIZING_MEDIA_QUERY), CLICK_TARGET_MIN_SIZE_PX otherwise; groups wrap whole.
+export const EDITOR_TOOL_SIZE_PX = 36;
 export const SSLLABS_DOMAIN_CARD_SUMMARY_HEIGHT_MAX_PX = 56;
 // Compact desktop controls plus the card divider/padding keep the filter row
 // comfortably below 60px. Touch contexts retain 44px controls.
 export const SSLLABS_FILTERBAR_HEIGHT_MAX_PX = 60;
-// On mobile the SSL Labs site rows must collapse into standalone cards
-// (matching the Sites list). A non-trivial corner radius is the cheapest
-// reliable signal that the card treatment is applied rather than a flat
-// table row.
+// On mobile SSL Labs rows collapse into cards like the Sites list; a non-trivial corner
+// radius is the cheapest reliable signal of the card treatment.
 export const SSLLABS_MOBILE_CARD_MIN_BORDER_RADIUS_PX = 8;
 export const SSLLABS_INLINE_SCHEDULER_MIN_WIDTH_PX = 220;
 export const SSLLABS_INLINE_SCHEDULER_MAX_WIDTH_PX = 340;
@@ -154,7 +148,7 @@ export const WCAG_CONTRAST = Object.freeze({
   BOLD_WEIGHT: 700,
 });
 
-export const MOTION_RESET_CSS = `
+export const FULL_MOTION_RESET_CSS = `
   *, *::before, *::after {
     animation: none !important;
     transition: none !important;
@@ -163,7 +157,6 @@ export const MOTION_RESET_CSS = `
   }
 `;
 
-export const FULL_MOTION_RESET_CSS = MOTION_RESET_CSS;
 
 // Only pass browser-consumed constants through CDP; Node-side findings import directly.
 export const UI_EVAL_CONSTANTS = Object.freeze({
@@ -188,6 +181,7 @@ export const UI_EVAL_CONSTANTS = Object.freeze({
   TABLE_ACTION_GAP_TOUCH_PX,
   TABLE_CELL_PADDING_BLOCK_PX,
   TABLE_RHYTHM_TOLERANCE_PX,
+  EDITOR_TOOL_SIZE_PX,
   SSLLABS_DOMAIN_CARD_SUMMARY_HEIGHT_MAX_PX,
   SSLLABS_FILTERBAR_HEIGHT_MAX_PX,
   SSLLABS_MOBILE_CARD_MIN_BORDER_RADIUS_PX,

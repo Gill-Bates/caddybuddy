@@ -24,8 +24,9 @@
         <div class="col-12">
             <section class="cb-onboarding-wizard" data-onboarding-wizard
                 data-current-step="{{ current_step }}" data-max-step="{{ max_step }}">
+                <p class="cb-onboarding-wizard__counter" data-wizard-counter>Step {{ current_step }} of 4</p>
                 <div class="cb-onboarding-wizard__progress">
-                    <div class="cb-onboarding-wizard__steps" aria-label="Onboarding steps">
+                    <div class="cb-onboarding-wizard__steps" role="group" aria-label="Onboarding steps">
                         <button type="button" class="cb-onboarding-wizard__step-button{% if current_step == 1 %} is-active{% else %} is-inactive{% endif %}"
                             data-wizard-step-button data-step-target="1"{% if current_step == 1 %} aria-current="step"{% endif %}>
                             <span class="cb-onboarding-wizard__step-index">1</span>
@@ -85,7 +86,7 @@
                                         </span>
                                     </div>
                                     <fieldset class="cb-choice-group">
-                                        <legend class="form-label">Where does Caddy run?<span class="cb-required-marker" aria-hidden="true">*</span></legend>
+                                        <legend class="visually-hidden">Where does Caddy run?<span class="cb-required-marker" aria-hidden="true">*</span></legend>
                                         <div class="cb-choice-cards">
                                             {% for location in caddy_locations %}
                                             <label class="cb-choice-card">
@@ -118,7 +119,7 @@
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="caddy_location" value="host">
                                     <fieldset class="cb-choice-group">
-                                        <legend class="form-label">What should CaddyBuddy start from?<span class="cb-required-marker" aria-hidden="true">*</span></legend>
+                                        <legend class="visually-hidden">What should CaddyBuddy start from?<span class="cb-required-marker" aria-hidden="true">*</span></legend>
                                         <div class="cb-choice-cards">
                                             {% for source in caddy_sources %}
                                             <label class="cb-choice-card">
@@ -151,7 +152,7 @@
                                 <form action="{{ request.app.url_path_for('onboarding_mode_action') }}" method="post" class="d-grid gap-3">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="hidden" name="caddy_location" value="missing">
-                                    <p class="mb-0">CaddyBuddy will store your settings now. Onboarding completes automatically once a reachable Caddy 2.x Admin API is available at the configured address.</p>
+                                    <p class="mb-0">CaddyBuddy will store your settings now. Onboarding can be completed once a reachable Caddy 2.x Admin API is available at the configured address.</p>
                                     <div>
                                         <button type="submit" class="btn btn-primary">Continue to access check</button>
                                     </div>
@@ -187,10 +188,10 @@
                                                 aria-live="polite">
                                                 <span class="cb-field-check__badge" aria-hidden="true">
                                                     <span class="spinner-border spinner-border-sm cb-field-check__spinner"></span>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
                                                     </svg>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M8 4.25v4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                                                         <circle cx="8" cy="11.75" r="1" fill="currentColor" />
                                                     </svg>
@@ -203,12 +204,13 @@
                                             class="form-control{% if state.field_errors.get('admin_api_url') %} is-invalid{% endif %}"
                                             name="admin_api_url" type="url"
                                             value="{{ default_admin_api_url }}" required inputmode="url"
-                                            aria-describedby="admin-api-url-help" data-field-check-input="admin_api_url">
+                                            aria-describedby="admin-api-url-help{% if state.field_errors.get('admin_api_url') %} admin-api-url-error{% endif %}"
+                                            {% if state.field_errors.get('admin_api_url') %}aria-invalid="true" {% endif %}data-field-check-input="admin_api_url">
                                         <div id="admin-api-url-help" class="form-text">
                                             Use only loopback, private, or internal network addresses reachable from CaddyBuddy.
                                         </div>
                                         {% if state.field_errors.get('admin_api_url') %}
-                                        <div class="invalid-feedback d-block">
+                                        <div class="invalid-feedback d-block" id="admin-api-url-error">
                                             {{ state.field_errors.get('admin_api_url') | join(' ') }}
                                         </div>
                                         {% endif %}
@@ -226,10 +228,10 @@
                                                 aria-live="polite">
                                                 <span class="cb-field-check__badge" aria-hidden="true">
                                                     <span class="spinner-border spinner-border-sm cb-field-check__spinner"></span>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
                                                     </svg>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M8 4.25v4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                                                         <circle cx="8" cy="11.75" r="1" fill="currentColor" />
                                                     </svg>
@@ -242,9 +244,9 @@
                                             class="form-control{% if state.field_errors.get('acme_email') %} is-invalid{% endif %}"
                                             name="acme_email" type="email"
                                             value="{{ default_acme_email }}" autocomplete="email" required
-                                            data-field-check-input="acme_email">
+                                            {% if state.field_errors.get('acme_email') %}aria-describedby="acme-email-error" aria-invalid="true" {% endif %}data-field-check-input="acme_email">
                                         {% if state.field_errors.get('acme_email') %}
-                                        <div class="invalid-feedback d-block">
+                                        <div class="invalid-feedback d-block" id="acme-email-error">
                                             {{ state.field_errors.get('acme_email') | join(' ') }}
                                         </div>
                                         {% endif %}
@@ -262,10 +264,10 @@
                                                 aria-live="polite">
                                                 <span class="cb-field-check__badge" aria-hidden="true">
                                                     <span class="spinner-border spinner-border-sm cb-field-check__spinner"></span>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--passed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
                                                     </svg>
-                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none">
+                                                    <svg class="cb-field-check__icon cb-field-check__icon--failed" viewBox="0 0 16 16" fill="none" focusable="false">
                                                         <path d="M8 4.25v4.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
                                                         <circle cx="8" cy="11.75" r="1" fill="currentColor" />
                                                     </svg>
@@ -278,8 +280,9 @@
                                             class="form-control{% if state.field_errors.get('caddyfile_path') %} is-invalid{% endif %}"
                                             name="caddyfile_path" type="text"
                                             value="{{ default_caddyfile_path }}" required
-                                            data-field-check-input="caddyfile_path">
-                                        <div class="form-text">
+                                            aria-describedby="caddyfile-path-help{% if state.field_errors.get('caddyfile_path') %} caddyfile-path-error{% endif %}"
+                                            {% if state.field_errors.get('caddyfile_path') %}aria-invalid="true" {% endif %}data-field-check-input="caddyfile_path">
+                                        <div id="caddyfile-path-help" class="form-text">
                                             The wizard checks the selected runtime's common Linux locations first.
                                             {% if caddyfile_candidates %}
                                             Preferred candidates:
@@ -289,7 +292,7 @@
                                             {% endif %}
                                         </div>
                                         {% if state.field_errors.get('caddyfile_path') %}
-                                        <div class="invalid-feedback d-block">
+                                        <div class="invalid-feedback d-block" id="caddyfile-path-error">
                                             {{ state.field_errors.get('caddyfile_path') | join(' ') }}
                                         </div>
                                         {% endif %}
@@ -455,11 +458,13 @@
                                             <span class="cb-required-marker" aria-hidden="true">*</span>
                                         </label>
                                     </div>
-                                    <button type="submit" class="btn btn-primary"
-                                        data-loading-submit-button data-loading-label="Executing..."
-                                        {% if not state.preflight_ok %}disabled aria-disabled="true"{% endif %}>
-                                        Execute onboarding
-                                    </button>
+                                    <div>
+                                        <button type="submit" class="btn btn-primary"
+                                            data-loading-submit-button data-loading-label="Executing..."
+                                            {% if not state.preflight_ok %}disabled aria-disabled="true"{% endif %}>
+                                            Execute onboarding
+                                        </button>
+                                    </div>
                                 </form>
                                 {% else %}
                                 <div class="cb-onboarding-step__locked">

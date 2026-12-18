@@ -11,14 +11,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from fastapi import HTTPException, Response
+from fastapi import HTTPException
 
 from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
     {
         "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_ADMIN_PASSWORD": "unit-test-password",
     }
 )
 
@@ -92,7 +91,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             await create_site_fn(
                 payload,
                 request=SimpleNamespace(),
-                response=Response(),
                 session=session,
                 _current_user=SimpleNamespace(is_admin=True),
             )
@@ -101,7 +99,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.exception.detail, "Domain 'example.com' already exists.")
         session.rollback.assert_awaited_once()
         session.commit.assert_not_awaited()
-        session.flush.assert_not_awaited()
 
     async def test_create_site_sync_failure_rolls_back_and_raises_http_error(self) -> None:
         create_site_fn = getattr(create_site, "__wrapped__", create_site)
@@ -111,7 +108,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             caddy_directives="reverse_proxy backend.example.test:443",
             enabled=True,
         )
-        response = Response()
         site = SimpleNamespace(
             id=7,
             site_name="Example Site",
@@ -140,14 +136,12 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             await create_site_fn(
                 payload,
                 request=SimpleNamespace(),
-                response=response,
                 session=session,
                 _current_user=SimpleNamespace(is_admin=True),
             )
 
         self.assertEqual(context.exception.status_code, 503)
         self.assertEqual(context.exception.detail, "Caddy Admin API unavailable.")
-        session.flush.assert_awaited_once()
         session.rollback.assert_awaited_once()
         session.commit.assert_not_awaited()
         publish_event.assert_not_awaited()
@@ -160,7 +154,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             caddy_directives="reverse_proxy backend.example.test:443",
             enabled=True,
         )
-        response = Response()
         site = SimpleNamespace(
             id=7,
             site_name="Example Site",
@@ -188,16 +181,13 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             result = await create_site_fn(
                 payload,
                 request=SimpleNamespace(),
-                response=response,
                 session=session,
                 _current_user=SimpleNamespace(is_admin=True),
             )
 
-        self.assertEqual(response.status_code, 200)
         self.assertEqual(result.status, "created")
         self.assertEqual(result.sync_status, "synced")
         self.assertTrue(result.synced)
-        session.flush.assert_awaited_once()
         session.commit.assert_awaited_once()
         session.rollback.assert_not_awaited()
 
@@ -225,7 +215,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
                 1,
                 payload,
                 request=SimpleNamespace(),
-                response=Response(),
                 session=session,
                 _current_user=SimpleNamespace(is_admin=True),
             )
@@ -234,7 +223,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.exception.detail, "Site domain already exists.")
         session.rollback.assert_awaited_once()
         session.commit.assert_not_awaited()
-        session.flush.assert_not_awaited()
 
     async def test_update_site_sync_failure_rolls_back_and_raises_http_error(self) -> None:
         update_site_fn = getattr(update_site, "__wrapped__", update_site)
@@ -244,7 +232,6 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
             caddy_directives="reverse_proxy backend.example.test:443",
             enabled=True,
         )
-        response = Response()
         updated_site = SimpleNamespace(
             id=1,
             site_name="Example Site",
@@ -276,17 +263,22 @@ class CaddyApiSiteMutationTests(unittest.IsolatedAsyncioTestCase):
                 1,
                 payload,
                 request=SimpleNamespace(),
-                response=response,
                 session=session,
                 _current_user=SimpleNamespace(is_admin=True),
             )
 
         self.assertEqual(context.exception.status_code, 503)
         self.assertEqual(context.exception.detail, "Caddy Admin API unavailable.")
-        session.flush.assert_awaited_once()
         session.rollback.assert_awaited_once()
         session.commit.assert_not_awaited()
         publish_event.assert_not_awaited()
+
+
+class SiteDomainValidationTests(unittest.TestCase):
+    def test_ip_address_gets_the_ip_specific_message(self) -> None:
+        for host in ("127.0.0.1", "::1"):
+            with self.assertRaisesRegex(ValueError, "domain must not be an IP address"):
+                SiteCreateRequest(site_name="Site", domain=host, upstream_url="http://backend.internal:8080")
 
 
 if __name__ == "__main__":

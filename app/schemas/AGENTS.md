@@ -11,7 +11,7 @@ Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/ro
 |------|-------------|
 | `caddy.py` | `CaddyStatusResponse`, `CaddyOnboardResponse`, `CaddySyncResponse`, `SiteResponse`, `SiteCreateRequest`, `SiteUpdateRequest`, `SiteMutationResponse`, `SiteDeleteResponse` — the Caddy/site management API contract. |
 | `system.py` | `HealthResponse`, `BuildInfoResponse`, `CaddyStatusResponse` (system variant), `DashboardMetricsResponse`, `SslLabsRankPointResponse`/`SslLabsRankSeriesResponse`/`SslLabsRankHistoryResponse` — health/observability/dashboard API contract. |
-| `ssllabs.py` | SSL Labs-related request/response models. |
+| `ssllabs.py` | SSL Labs schedule-frequency and scan-status constant tuples and `Literal` type aliases (no Pydantic models); used by models, repositories, services, utils and `database/session.py`. |
 | `passkeys.py` | WebAuthn (passkey) ceremony request/response models — the `app/routers/passkeys.py` API contract. |
 | `__init__.py` | Package marker. |
 
@@ -30,7 +30,7 @@ Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/ro
 ## Dependencies
 
 ### Internal
-- Consumed by `app/routers/api.py` and `app/routers/caddy_api.py`.
+- `caddy.py`: `app/routers/caddy_api.py` and `app/routers/ui/sites.py`; `system.py`: `app/routers/api.py`; `passkeys.py`: `app/routers/passkeys.py`; `ssllabs.py`: see its table row.
 
 ### External
 - `pydantic`.

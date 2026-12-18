@@ -1,0 +1,152 @@
+#
+# .github/workflows/ci.yml
+# Purpose: PR and push gate (ruff, pytest) and the one build of the private gillbates-* wheels
+#   that docker-build.yml reuses as release gate.
+# Related: docker-build.yml (release), docs-build.yml (Pages).
+#
+name: Lint & Test
+run-name: ci-${{ github.run_number }}
+# One definition of the gate: it runs on every branch push and pull request, and the
+# release workflow calls it so a release is gated by exactly the same checks.
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      # Read access to the private Gill-Bates/python-libraries repository.
+      RELEASE_TOKEN:
+        required: true
+permissions:
+  contents: read
+# Only a pull request run is cancellable: a push run is the gate result a release
+# reads, so a newer push must not cancel it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  # Built once per run and architecture, so the wheels that pass the tests are the wheels that
+  # ship; the ABI is fixed (Python 3.14), so the artifact name carries only the architecture.
+  wheels:
+    name: Wheels (${{ matrix.arch }})
+    # Fork pull requests get no repository secrets, so the private git dependency cannot be built.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+            platform: linux/arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Require the private-repository token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: ': "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"'
+      # The token is a BuildKit secret, never an ARG or ENV. The export target holds only the
+      # checked wheels, the shared checker and SHA256SUMS.
+      - name: Build and check the private wheels
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: docker/Dockerfile.wheels
+          target: export
+          platforms: ${{ matrix.platform }}
+          pull: true
+          push: false
+          provenance: false
+          outputs: type=local,dest=${{ runner.temp }}/wheel-artifact
+          secrets: |
+            python_libraries_token=${{ secrets.RELEASE_TOKEN }}
+      # Seal check on the runner: the lock names exactly these wheels and SHA256SUMS covers every file.
+      - name: Verify the wheel artifact
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/wheel-artifact
+        run: python3 tools/private_wheels.py --lock uv.lock verify "$ARTIFACT_DIR" > /dev/null
+      - name: Upload wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheel-artifact/
+          retention-days: 30
+          if-no-files-found: error
+  # ruff and pytest are independent, so they run as parallel legs.
+  check:
+    name: Check (${{ matrix.check }})
+    needs: wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [ruff, pytest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          # Same Python as the base image of docker/Dockerfile.
+          python-version: '3.14'
+      # The wheels of this run's native amd64 leg, the same build the image takes.
+      - name: Download wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheel-artifact
+      # uv is pinned and used only to read uv.lock; the packages are installed by pip.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # Same version as ARG UV_IMAGE in docker/Dockerfile.
+          version: '0.14.0'
+          enable-cache: false
+      # Token-free: a lock that already satisfies pyproject.toml needs no git access, a stale one fails.
+      - name: uv.lock is current
+        run: uv lock --check
+      # The public dependencies, dev group included, come from uv.lock with hashes, wheels only.
+      # The private wheels are verified (locked set, versions, SHA256SUMS) and installed as files.
+      - name: Install dependencies
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/wheel-artifact
+        run: |
+          set -euo pipefail
+          uv export --frozen --group dev --no-emit-project --no-annotate --no-header \
+            | { grep -v '^gillbates-' || true; } > "$RUNNER_TEMP/requirements-ci.txt"
+          test -s "$RUNNER_TEMP/requirements-ci.txt"
+          python tools/private_wheels.py --lock uv.lock verify "$ARTIFACT_DIR" > "$RUNNER_TEMP/private-wheels.txt"
+          mapfile -t private_wheels < "$RUNNER_TEMP/private-wheels.txt"
+          pip install --require-hashes --only-binary :all: --no-deps -r "$RUNNER_TEMP/requirements-ci.txt"
+          pip install --no-deps "${private_wheels[@]}"
+          pip check
+      - name: Run ruff
+        if: matrix.check == 'ruff'
+        run: ruff check --output-format=github .
+      # pytest exits non-zero when it collects no tests, so an emptied suite fails the gate.
+      - name: Run tests
+        if: matrix.check == 'pytest'
+        run: python -m pytest -q

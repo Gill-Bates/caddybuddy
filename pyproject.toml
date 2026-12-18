@@ -1,5 +1,4 @@
 # Single source of truth for the project version and its dependencies.
-# Replaces the former VERSION and requirements.txt files.
 
 [build-system]
 requires = ["setuptools>=77"]
@@ -7,51 +6,54 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caddybuddy"
-version = "1.6.1"
-description = "Your friendly control center for running Caddy"
+version = "1.6.2"
+description = "A lightweight GUI for Caddy Web Server with Certificate Management"
 readme = "README.md"
-requires-python = ">=3.13"
-license = "MIT"
+requires-python = ">=3.14,<3.15"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "Gill-Bates", email = "tn.steiner@gmail.com" }]
 
-# Runtime dependencies are deliberately unpinned. Each release resolves the
-# newest compatible set for its target platform.
+# Runtime dependencies are pinned here for the application and image build.
 dependencies = [
-    "aiosqlite",
-    "bcrypt",
-    "cryptography",
-    "fastapi",
-    "httpx",
-    "itsdangerous",
-    "jinja2",
-    "markdown",
-    "nh3",
-    "pydantic",
-    "pydantic-settings",
-    "python-multipart",
-    "qrcode[pil]",
-    "slowapi",
-    "sqlalchemy",
-    "uvicorn[standard]",
-    "webauthn",
+    "aiosqlite==0.22.1",
+    "bcrypt==5.1.0",
+    "cryptography==51.0.1",
+    "fastapi==0.168.3",
+    "gillbates-caddy-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy-client-v0.1.0#subdirectory=packages/caddy-client",
+    "httpx2==2.18.1",
+    "itsdangerous==2.2.0",
+    "jinja2==3.1.6",
+    "markdown==3.11.4",
+    "nh3==0.3.8",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "python-multipart==0.0.37",
+    "qrcode[pil]==8.3.1",
+    "sqlalchemy[asyncio]==2.1.10",
+    "uvicorn[standard]==0.58.0",
+    "webauthn==3.1.0",
 ]
 
 [project.optional-dependencies]
 docs = [
-    "markdown==3.10.3",
-    "mkdocs==1.6.1",
-    "mkdocs-git-revision-date-localized-plugin==1.6.0",
-    "mkdocs-material==9.7.7",
-    "mkdocs-minify-plugin==0.8.0",
-    "mkdocs-redirects==1.2.3",
-    "pymdown-extensions==12.0.1",
+    "zensical==0.1.7",
 ]
 
-# The repository root holds several other top-level directories (docker,
-# docs, tests, tools, ...), so setuptools' automatic layout discovery cannot
-# guess which one is the distribution - only "app" and its subpackages ship.
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.8",
+]
+
+# The root holds other top-level directories (docker, docs, tests, tools), so setuptools
+# cannot auto-discover the distribution; only "app" and its subpackages ship.
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff.lint]
+# EXE001: project modules keep the shebang header (AGENTS.md) although most are not executable scripts.
+ignore = ["EXE001"]
 
 # FastAPI's `Depends(...)` as a default argument is the idiomatic dependency
 # injection pattern, not the mutable-default-argument bug B008 looks for.

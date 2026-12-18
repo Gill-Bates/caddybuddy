@@ -197,13 +197,10 @@ def grade_badge_class(grade: str | None) -> str:
     normalized = (grade or "").upper().strip()
     if not normalized:
         return "bg-secondary"
-    # A+, A, A- = green (success)
     if normalized.startswith("A"):
         return "bg-success"
-    # B = yellow (warning)
     if normalized.startswith("B"):
         return "bg-warning text-dark"
-    # C, D, E, F, T (trust issues) = red (danger)
     return "bg-danger"
 
 
@@ -243,7 +240,7 @@ def status_badge_class(status: SslLabsScanStatus | str | None, grade: str | None
     if normalized_status == "ready" and normalized_grade.startswith("B"):
         return "status-pill--warning"
     if normalized_status == "ready":
-        return "status-pill--offline"  # C, D, E, F grades
+        return "status-pill--offline"  # any ready grade below B
     return "status-pill--unknown"
 
 
@@ -264,7 +261,6 @@ def extract_endpoint_details(result_json: dict | None) -> list[dict]:
         grade = ep.get("grade") or ep.get("gradeTrustIgnored") or ""
         status_msg = ep.get("statusMessage", "")
 
-        # Determine if IPv4 or IPv6
         ip_version = "IPv6" if ":" in ip else "IPv4"
 
         details.append({

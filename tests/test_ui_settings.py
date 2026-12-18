@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,7 @@ from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv()
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.database.session import get_db_session
@@ -52,6 +53,11 @@ class UISettingsTests(unittest.TestCase):
             new=AsyncMock(return_value=SSLLABS_RETENTION_DEFAULT_DAYS),
         )
         self.retention_patcher.start()
+        self.maintenance_page_patcher = patch(
+            "app.routers.ui.settings.get_maintenance_page_html",
+            new=AsyncMock(return_value="<h1>This Service is currently not available</h1>"),
+        )
+        self.maintenance_page_patcher.start()
         # Saving an SSL Labs email starts the real scheduler, which would open the real database.
         self.ssllabs_startup_patcher = patch(
             "app.routers.ui.settings.ssllabs_service.startup",
@@ -63,6 +69,7 @@ class UISettingsTests(unittest.TestCase):
         self.onboarding_patcher.stop()
         self.passkey_list_patcher.stop()
         self.retention_patcher.stop()
+        self.maintenance_page_patcher.stop()
         self.ssllabs_startup_patcher.stop()
         get_settings.cache_clear()
 
@@ -88,6 +95,11 @@ class UISettingsTests(unittest.TestCase):
         app.dependency_overrides[get_db_session] = self._session_override
         return app
 
+    def test_settings_password_fields_share_the_policy_minimum(self) -> None:
+        template = Path("app/templates/settings.html").read_text(encoding="utf-8")
+        self.assertNotIn('minlength="8"', template)
+        self.assertEqual(template.count('minlength="{{ password_policy_min_length }}"'), 2)
+
     def test_settings_page_uses_tabs_for_navigation(self) -> None:
         template = Path("app/templates/settings.html").read_text(encoding="utf-8")
         css = Path("app/static/css/app.css").read_text(encoding="utf-8")
@@ -98,6 +110,8 @@ class UISettingsTests(unittest.TestCase):
         self.assertIn('id="settingsPasskeyTab"', template)
         self.assertIn('id="settingsSslLabsTab"', template)
         self.assertIn('class="tab-content" id="settingsTabContent"', template)
+        # app-status.js returns early without this element, leaving the status spinner running.
+        self.assertIn('id="ssllabs-status-hint"', template)
         self.assertIn(".settings-tabs .nav-link.active {", css)
 
     def test_settings_page_renders_passkey_add_modal(self) -> None:
@@ -105,7 +119,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -152,7 +166,7 @@ class UISettingsTests(unittest.TestCase):
         ]
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -169,9 +183,8 @@ class UISettingsTests(unittest.TestCase):
             response = client.get("/settings")
 
         self.assertEqual(response.status_code, 200)
-        # At the limit, the trigger must be disabled and not wired to open the
-        # modal, and the reason must be visible text, not just a title attribute
-        # (title tooltips are unreachable on disabled buttons and on touch).
+        # At the limit the trigger is disabled and not wired to the modal; the reason is visible
+        # text, because title tooltips are unreachable on disabled buttons and on touch.
         self.assertNotIn('data-bs-target="#addPasskeyModal"', response.text)
         self.assertIn(
             f"The maximum of {MAX_PASSKEYS_PER_USER} passkeys is registered. Remove one to add another.",
@@ -179,13 +192,19 @@ class UISettingsTests(unittest.TestCase):
         )
         self.assertIn('id="passkey-limit-hint"', response.text)
         self.assertIn('aria-describedby="passkey-limit-hint"', response.text)
+        # The password is collected in the shared confirmation modal, not inline per row.
+        self.assertIn('data-confirm-input-target="current_password"', response.text)
+        self.assertNotIn('id="delete-passkey-password-0"', response.text)
+        # Without a configured email the registration form is rendered but hidden.
+        self.assertIn('id="ssllabs-register-btn"', response.text)
+        self.assertRegex(response.text, r'<form[^>]*class="mt-3 d-none"[^>]*>\s*<input type="hidden" name="csrf_token"[^>]*>\s*<button[^>]*id="ssllabs-register-btn"')
 
     def test_passkey_deletion_rejects_an_incorrect_current_password(self) -> None:
         app = self._build_action_app()
         current_user = SimpleNamespace(id=7, username="admin", role="admin", password_hash="stored-hash")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.validated_csrf_form",
                 new=AsyncMock(return_value={"current_password": "wrong-password"}),
@@ -209,7 +228,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(id=7, username="admin", role="admin", password_hash="stored-hash")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.validated_csrf_form",
                 new=AsyncMock(return_value={"current_password": "correct-password"}),
@@ -231,6 +250,16 @@ class UISettingsTests(unittest.TestCase):
         verify.assert_awaited_once_with("correct-password", "stored-hash")
         delete.assert_awaited_once_with(ANY, current_user, 42)
 
+    def test_two_factor_templates_render_each_control_and_id_once(self) -> None:
+        # A repeated edit once tripled the copy buttons, wrappers and status ids in these pages.
+        for name, buttons in (("two_factor_setup.html", 2), ("two_factor_recovery.html", 1)):
+            source = Path("app/templates", name).read_text(encoding="utf-8")
+            with self.subTest(template=name):
+                ids = re.findall(r'\bid="([^"{}]+)"', source)
+                self.assertEqual(len(ids), len(set(ids)), f"duplicate ids in {name}")
+                self.assertEqual(source.count("data-copy-source="), buttons)
+                self.assertEqual(source.count("<div"), source.count("</div>"))
+
     def test_two_factor_setup_page_is_not_cacheable(self) -> None:
         app = self._build_app()
         current_user = SimpleNamespace(
@@ -243,7 +272,7 @@ class UISettingsTests(unittest.TestCase):
         )
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch("app.routers.ui.settings.auth_service.pending_otp_secret", return_value="OTPSECRET"),
             patch("app.routers.ui.settings.auth_service.provisioning_uri", return_value="otpauth://totp/test"),
             patch("app.routers.ui.settings.provisioning_qr_data_url", return_value="data:image/png;base64,AA=="),
@@ -287,7 +316,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -335,7 +364,7 @@ class UISettingsTests(unittest.TestCase):
         self.assertIn('class="setup-checklist mb-4"', response.text)
         self.assertIn('data-check="match"', response.text)
         self.assertNotIn("Save Settings", response.text)
-        self.assertNotIn('data-auto-save-status', response.text)
+        self.assertIn('data-auto-save-status', response.text)
         self.assertIn('minlength="8"', response.text)
         self.assertIn("Password must be at least 8 characters long and contain uppercase, lowercase, digit, and special character.", response.text)
         self.assertIn('class="panel-card settings-panel settings-panel--primary"', response.text)
@@ -372,7 +401,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -399,12 +428,142 @@ class UISettingsTests(unittest.TestCase):
         self.assertEqual(response.headers["location"], "/onboarding")
         reset_onboarding_state.assert_awaited_once()
 
+    def test_settings_page_renders_maintenance_page_editor(self) -> None:
+        app = self._build_app()
+        current_user = SimpleNamespace(username="admin", role="admin")
+
+        with (
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
+            patch(
+                "app.routers.ui.settings.get_caddy_config",
+                new=AsyncMock(return_value=SimpleNamespace(admin_url="http://localhost:2019", caddyfile_path_str="/app/Caddyfile")),
+            ),
+            patch("app.routers.ui.settings.get_rate_limit_enabled", new=AsyncMock(return_value=True)),
+            patch("app.routers.ui.settings.get_ssllabs_email", new=AsyncMock(return_value=None)),
+            TestClient(app) as client,
+        ):
+            response = client.get("/settings")
+
+        self.assertEqual(response.status_code, 200)
+        general_panel = response.text[
+            response.text.index('id="settingsGeneralPanel"'):response.text.index('id="settingsSecurityPanel"')
+        ]
+        self.assertIn('action="/settings/maintenance-page"', general_panel)
+        self.assertIn('contenteditable="true"', general_panel)
+        self.assertIn('aria-labelledby="maintenance-page-label"', general_panel)
+        # The stored HTML is passed escaped to the no-JS textarea fallback, never rendered raw.
+        self.assertIn(
+            "data-maintenance-editor-source>&lt;h1&gt;This Service is currently not available&lt;/h1&gt;</textarea>",
+            general_panel,
+        )
+        self.assertIn("/static/js/maintenance-editor.js", response.text)
+
+    def _post_maintenance_page(self, *, sites, set_side_effect=None, deploy_result=(True, "ok")):
+        app = self._build_action_app()
+        session = AsyncMock()
+
+        async def session_override():
+            yield session
+
+        app.dependency_overrides[get_db_session] = session_override
+        current_user = SimpleNamespace(username="admin", role="admin")
+        with (
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
+            patch(
+                "app.routers.ui.settings.validated_csrf_form",
+                new=AsyncMock(return_value={"maintenance_page_html": "<h1>Back soon</h1>"}),
+            ),
+            patch(
+                "app.routers.ui.settings.set_maintenance_page_html",
+                new=AsyncMock(side_effect=set_side_effect),
+            ) as set_page,
+            patch("app.routers.ui.settings.site_repository.list_all", new=AsyncMock(return_value=sites)),
+            patch(
+                "app.routers.ui.settings.validate_and_deploy_full_caddyfile",
+                new=AsyncMock(return_value=deploy_result),
+            ) as deploy,
+            TestClient(app) as client,
+        ):
+            response = client.post(
+                "/settings/maintenance-page",
+                headers={"Accept": "application/json"},
+            )
+        return response, session, set_page, deploy
+
+    def test_maintenance_page_save_skips_deploy_without_stopped_sites(self) -> None:
+        response, session, set_page, deploy = self._post_maintenance_page(
+            sites=[SimpleNamespace(maintenance_mode=False)],
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"success": True, "message": "Maintenance page saved."})
+        set_page.assert_awaited_once_with(ANY, "<h1>Back soon</h1>")
+        deploy.assert_not_awaited()
+        session.commit.assert_awaited_once()
+
+    def test_maintenance_page_save_redeploys_stopped_sites_and_rolls_back_on_failure(self) -> None:
+        response, session, _set_page, deploy = self._post_maintenance_page(
+            sites=[SimpleNamespace(maintenance_mode=True)],
+            deploy_result=(False, "Rendered Caddy configuration is invalid."),
+        )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(response.json()["success"])
+        self.assertIn("Rendered Caddy configuration is invalid.", response.json()["message"])
+        deploy.assert_awaited_once()
+        session.rollback.assert_awaited_once()
+        session.commit.assert_not_awaited()
+
+    def test_maintenance_page_save_rejects_invalid_content(self) -> None:
+        response, session, _set_page, deploy = self._post_maintenance_page(
+            sites=[],
+            set_side_effect=ValueError("The maintenance page must not be empty."),
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["message"], "The maintenance page must not be empty.")
+        deploy.assert_not_awaited()
+        session.commit.assert_not_awaited()
+
+    def _post_maintenance_preview(self, form_data):
+        app = self._build_action_app()
+        current_user = SimpleNamespace(username="admin", role="admin")
+        with (
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.validated_csrf_form", new=AsyncMock(return_value=form_data)),
+            TestClient(app) as client,
+        ):
+            return client.post("/settings/maintenance-page/preview")
+
+    def test_maintenance_page_preview_renders_sanitized_page_for_same_origin_frame(self) -> None:
+        response = self._post_maintenance_preview(
+            {"maintenance_page_html": '<h1 onclick="x()">Back soon</h1><script>alert(1)</script>'},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("<h1>Back soon</h1>", response.text)
+        self.assertNotIn("<script>", response.text)
+        self.assertNotIn("onclick", response.text)
+        self.assertIn("503 &middot; Maintenance", response.text)
+        self.assertEqual(
+            response.headers["content-security-policy"],
+            "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'",
+        )
+        self.assertEqual(response.headers["x-frame-options"], "SAMEORIGIN")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+
+    def test_maintenance_page_preview_rejects_empty_content(self) -> None:
+        response = self._post_maintenance_preview({"maintenance_page_html": "<p><br></p>"})
+
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"success": False, "message": "The maintenance page must not be empty."})
+
     def test_settings_page_updates_caddy_configuration(self) -> None:
         app = self._build_app()
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -448,7 +607,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -496,7 +655,7 @@ class UISettingsTests(unittest.TestCase):
         original_rate_limit_enabled = limiter.enabled
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -541,21 +700,12 @@ class UISettingsTests(unittest.TestCase):
         update_rate_limit.assert_called_once_with(True)
 
     def test_settings_page_enabling_rate_limit_does_not_crash_request_in_flight(self) -> None:
-        # Regression test: slowapi's `@limiter.limit` wrapper reads the shared
-        # `limiter.enabled` flag both before and after the handler body runs.
-        # If the handler itself flips `limiter.enabled` from False to True
-        # synchronously (as this endpoint's rate-limit checkbox does), the
-        # wrapper's post-call check sees `enabled=True` and tries to read
-        # `request.state.view_rate_limit`, which was never set because the
-        # pre-call check saw `enabled=False` and skipped binding `request`.
-        # This must not raise UnboundLocalError; the toggle is deferred to a
-        # background task that runs after slowapi's wrapper has returned.
         app = self._build_app()
         current_user = SimpleNamespace(username="admin", role="admin")
         original_rate_limit_enabled = limiter.enabled
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -595,7 +745,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -639,7 +789,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -677,7 +827,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -717,7 +867,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -754,7 +904,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(return_value=SimpleNamespace(admin_url="http://localhost:2019", caddyfile_path_str="/app/Caddyfile")),
@@ -782,7 +932,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(username="admin", role="admin")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(return_value=SimpleNamespace(admin_url="http://localhost:2019", caddyfile_path_str="/app/Caddyfile")),
@@ -810,7 +960,7 @@ class UISettingsTests(unittest.TestCase):
         current_user = SimpleNamespace(id=7, username="admin", role="admin", password_hash="old-hash")
 
         with (
-            patch("app.routers.ui.settings.require_admin", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
             patch(
                 "app.routers.ui.settings.get_caddy_config",
                 new=AsyncMock(
@@ -845,3 +995,79 @@ class UISettingsTests(unittest.TestCase):
         self.assertEqual(response.headers["location"], "/settings")
         update_password.assert_awaited_once_with(ANY, current_user, "new-hash")
         initialize_session.assert_called_once_with(unittest.mock.ANY, current_user)
+    def test_settings_caddy_update_keeps_rate_limit_for_common_truthy_values(self) -> None:
+        current_user = SimpleNamespace(username="admin", role="admin")
+        for value in ("true", "1"):
+            with self.subTest(value=value):
+                app = self._build_app()
+                with (
+                    patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
+                    patch("app.routers.ui.settings.set_caddy_config", new=AsyncMock()),
+                    patch("app.routers.ui.settings.set_rate_limit_enabled", new=AsyncMock()) as set_rate_limit,
+                    patch("app.routers.ui.settings.update_rate_limit_enabled"),
+                    patch("app.routers.ui.settings.get_caddy_config", new=AsyncMock(
+                        return_value=SimpleNamespace(admin_url="http://localhost:2019", caddyfile_path_str="/c")
+                    )),
+                    patch("app.routers.ui.settings.get_rate_limit_enabled", new=AsyncMock(return_value=True)),
+                    patch("app.routers.ui.settings.get_ssllabs_email", new=AsyncMock(return_value=None)),
+                    TestClient(app) as client,
+                ):
+                    csrf_token = extract_csrf_token(client.get("/settings").text)
+                    response = client.post(
+                        "/settings/caddy",
+                        headers={"Accept": "application/json"},
+                        data={
+                            "csrf_token": csrf_token,
+                            "caddy_api_url": "http://localhost:2019",
+                            "caddyfile_path": "/etc/caddy/Caddyfile",
+                            "rate_limit_enabled": value,
+                        },
+                    )
+                self.assertEqual(response.status_code, 200)
+                set_rate_limit.assert_awaited_once_with(ANY, True)
+
+    def test_settings_json_guard_separates_anonymous_from_non_admin(self) -> None:
+        cases = (
+            (None, 401, "Authentication required."),
+            (SimpleNamespace(username="bob", role="user"), 403, "Administrator access is required."),
+        )
+        for user, status, message in cases:
+            with self.subTest(status=status):
+                app = self._build_action_app()
+                with (
+                    patch("app.routers.ui._common.get_session_user", new=AsyncMock(return_value=user)),
+                    TestClient(app) as client,
+                ):
+                    response = client.post("/settings/caddy", headers={"Accept": "application/json"}, data={})
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json(), {"success": False, "message": message})
+
+    def test_settings_html_guard_redirects_anonymous_to_login_and_non_admin_home(self) -> None:
+        cases = ((None, "/login"), (SimpleNamespace(username="bob", role="user"), "/"))
+        for user, location in cases:
+            with self.subTest(location=location):
+                app = self._build_app()
+                with (
+                    patch("app.routers.ui._common.get_session_user", new=AsyncMock(return_value=user)),
+                    TestClient(app) as client,
+                ):
+                    response = client.get("/settings", follow_redirects=False)
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(response.headers["location"], location)
+
+    def test_register_ssllabs_email_validates_csrf_in_the_handler(self) -> None:
+        app = self._build_action_app()
+        current_user = SimpleNamespace(username="admin", role="admin")
+        with (
+            patch("app.routers.ui.settings.admin_or_denial", new=AsyncMock(return_value=current_user)),
+            patch(
+                "app.routers.ui.settings.validated_csrf_form",
+                new=AsyncMock(side_effect=HTTPException(status_code=403, detail="CSRF token missing or invalid")),
+            ) as csrf,
+            patch("app.routers.ui.settings.register_email_with_ssllabs", new=AsyncMock()) as register,
+            TestClient(app) as client,
+        ):
+            response = client.post("/settings/register-ssllabs")
+        self.assertEqual(response.status_code, 403)
+        csrf.assert_awaited_once()
+        register.assert_not_awaited()

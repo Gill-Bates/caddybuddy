@@ -15,9 +15,8 @@ def test_entrypoint_grants_read_only_certificate_acls() -> None:
     assert "has_setfacl()" in source
     assert 'if ! has_setfacl; then' in source
     assert 'find "$cert_dir" -type d -exec setfacl -m "u:${APP_UID}:rx"' in source
-    # Read access is granted only to *.crt files: private keys and ACME
-    # account metadata (*.key, *.json) sit in the same tree and must stay
-    # unreadable by the app user.
+    # Only *.crt is readable: private keys and ACME metadata (*.key, *.json) in the
+    # same tree must stay unreadable by the app user.
     assert (
         'find "$cert_dir" -type f -name \'*.crt\' -exec setfacl -m "u:${APP_UID}:r"'
         in source

@@ -16,7 +16,6 @@ from app.models.base import utc_now
 from app.models.entities import (
     CaddyBuddyState,
     Site,
-    _normalize_domain_name,
     _normalize_site_name,
     _normalize_upstream_url,
 )
@@ -24,7 +23,7 @@ from app.utils.caddyfile import (
     extract_upstream_from_directives,
     normalize_caddy_directives,
 )
-from app.utils.domains import split_domain_names
+from app.utils.domains import normalize_domain_list, split_domain_names
 
 _MAX_LIST_LIMIT = 500
 _LEGACY_UPSTREAM_PLACEHOLDER = "http://placeholder.invalid"
@@ -36,11 +35,11 @@ class DuplicateSiteError(ValueError):
 
 
 class SiteRepository:
-    """Repository for the simplified site model."""
+    """Persistence for managed sites: domain, upstream, Caddy directives and enabled state."""
 
     @staticmethod
     def _domain_names(value: str) -> set[str]:
-        return set(split_domain_names(_normalize_domain_name(value)))
+        return set(split_domain_names(normalize_domain_list(value)))
 
     @staticmethod
     async def _acquire_domain_lock(session: AsyncSession) -> None:
@@ -155,7 +154,7 @@ class SiteRepository:
         exclude_id: int | None = None,
     ) -> bool:
         """Check whether any requested domain is already assigned."""
-        normalized_domain = _normalize_domain_name(domain)
+        normalized_domain = normalize_domain_list(domain)
         requested_domains = self._domain_names(normalized_domain)
         statement = select(Site.id).where(Site.domain == normalized_domain)
         if exclude_id is not None:
@@ -183,7 +182,7 @@ class SiteRepository:
         enabled: bool = True,
     ) -> Site:
         normalized_site_name = _normalize_site_name(site_name)
-        normalized_domain = _normalize_domain_name(domain)
+        normalized_domain = normalize_domain_list(domain)
         await self._acquire_domain_lock(session)
         if await self.domain_exists(session, normalized_domain):
             raise DuplicateSiteError("Site domain already exists.")
@@ -230,7 +229,7 @@ class SiteRepository:
         next_enabled = site.enabled if enabled is None else enabled
 
         if domain is not None:
-            normalized_domain = _normalize_domain_name(domain)
+            normalized_domain = normalize_domain_list(domain)
             await self._acquire_domain_lock(session)
             if await self.domain_exists(
                 session,
@@ -261,6 +260,11 @@ class SiteRepository:
             if self._is_duplicate_domain_integrity_error(exc):
                 raise DuplicateSiteError("Site domain already exists.") from exc
             raise
+        return site
+
+    async def set_maintenance_mode(self, session: AsyncSession, site: Site, maintenance_mode: bool) -> Site:
+        site.maintenance_mode = maintenance_mode
+        await session.flush()
         return site
 
     async def delete(self, session: AsyncSession, site: Site) -> None:

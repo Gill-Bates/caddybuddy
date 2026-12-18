@@ -21,9 +21,8 @@ SSLLABS_SCAN_STATUSES = (
     "rate_limited",
 )
 SSLLABS_ACTIVE_SCAN_STATUSES = ("queued", "starting", "dns", "in_progress", "rate_limited")
-# SQLite partial unique indexes cannot include the stale-time predicate used by
-# the repository. Keep retryable rate-limit rows out of the database exclusivity
-# set so stale retry rows do not permanently block a new scan.
+# A partial unique index cannot express the repository's stale-time predicate, so
+# rate_limited is excluded and stale retry rows never block a new scan.
 SSLLABS_EXCLUSIVE_ACTIVE_SCAN_STATUSES = ("queued", "starting", "dns", "in_progress")
 SSLLABS_TERMINAL_SCAN_STATUSES = ("ready", "error", "failed")
 SSLLABS_FAILED_SCAN_STATUSES = ("error", "failed")

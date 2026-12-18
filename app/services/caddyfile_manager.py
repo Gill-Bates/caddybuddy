@@ -11,6 +11,7 @@ import errno
 import hashlib
 import logging
 import os
+import tempfile
 from contextlib import asynccontextmanager, suppress
 
 try:
@@ -33,16 +34,27 @@ from app.models.entities import (
     CaddySyncEvent,
 )
 from app.repositories.sites import DuplicateSiteError, site_repository
-from app.services.caddy import CaddyAdminClient, CaddyServiceError, caddy_service
-from app.services.runtime_settings import get_caddy_config, get_ssllabs_email
+from app.services.caddy import (
+    _MAX_CADDYFILE_BYTES,
+    CaddyAdminClient,
+    CaddyServiceError,
+    caddy_service,
+)
+from app.services.runtime_settings import (
+    get_caddy_config,
+    get_maintenance_page_html,
+    get_ssllabs_email,
+)
 from app.utils.caddyfile import (
     SNIPPET_SECURITY_HEADERS,
     build_generated_site_block,
+    build_maintenance_site_block,
     directives_have_import,
     directives_have_security_header_block,
     inject_global_options,
     parse_caddyfile,
     snippet_is_defined,
+    tls_snippet_names,
 )
 from app.utils.domains import split_domain_names
 
@@ -67,7 +79,6 @@ _STATUS_ONBOARDING_FAILED = "onboarding_failed"
 _SYNC_SUCCESS_STATUSES = frozenset({_STATUS_SYNCED, _STATUS_NO_CHANGE})
 _ONBOARDING_SUCCESS_STATUSES = frozenset({_STATUS_ONBOARDED, _STATUS_ALREADY_MANAGED})
 _ONBOARDING_COMMIT_STATUSES = _ONBOARDING_SUCCESS_STATUSES | _SYNC_SUCCESS_STATUSES
-_MAX_CADDYFILE_BYTES = 2 * 1024 * 1024
 _LOCK_RETRY_SECONDS = 0.1
 _LOCK_TIMEOUT_SECONDS = 30.0
 _OPERATION_LOCK: asyncio.Lock | None = None
@@ -334,15 +345,8 @@ def _record_sync_event(
     )
 
 
-# errno values meaning the atomic temp-file + rename strategy is unavailable for
-# this destination, so the file must be written in place through its existing inode:
-# - EACCES/EPERM/EROFS: the *parent directory* is not writable, so the sibling
-#   temp file cannot even be created. This is the normal case for a single-file
-#   bind mount into an intentionally read-only application directory
-#   (`/etc/caddy/Caddyfile:/app/Caddyfile`), where only the mounted file itself
-#   is writable by the app user.
-# - EBUSY/EXDEV/EINVAL: the destination is its own mount point, so renaming over
-#   it fails even though the temp file could be created.
+# errno values for which temp-file + rename cannot work, so the file is written in place
+# (EACCES/EPERM/EROFS: parent not writable; EBUSY/EXDEV/EINVAL: target is a mount point).
 _INPLACE_WRITE_FALLBACK_ERRNOS = frozenset(
     {
         errno.EACCES,
@@ -355,15 +359,21 @@ _INPLACE_WRITE_FALLBACK_ERRNOS = frozenset(
 )
 
 
-def _replace_caddyfile_atomically(path: Path, content: str, *, file_mode: int) -> None:
-    """Write content to a sibling temp file and atomically rename it over ``path``."""
-    tmp_path = path.with_name(f".{path.name}.caddybuddy.tmp")
+def _replace_caddyfile_atomically(path: Path, content: str, *, file_mode: int, owner: tuple[int, int] | None = None) -> None:
+    """Write content to an exclusively created sibling temp file and atomically rename it over ``path``."""
+    fd, raw_tmp_path = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.caddybuddy-", text=True)
+    tmp_path = Path(raw_tmp_path)
     try:
-        with tmp_path.open("w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp_path, file_mode)
+        if owner is not None:
+            try:
+                os.chown(tmp_path, owner[0], owner[1])
+            except OSError:
+                logger.warning("Could not preserve ownership of %s; it may drift from the original owner.", path)
         tmp_path.replace(path)
     except OSError:
         with suppress(OSError):
@@ -417,15 +427,21 @@ def _write_caddyfile_sync(path: Path, content: str) -> None:
     fall back to an in-place write through the mounted inode so restart-resilience is
     preserved without granting the app write access to its own directory. Writes are
     serialized by the operation guard.
+
+    A read-only parent (EACCES/EPERM/EROFS) is the normal case for a single-file bind
+    mount such as ``/etc/caddy/Caddyfile:/app/Caddyfile``; EBUSY/EXDEV/EINVAL means the
+    destination is its own mount point, so renaming over it fails.
     """
-    file_mode = path.stat().st_mode & 0o777
+    stat_result = path.stat()
+    file_mode = stat_result.st_mode & 0o777
 
     try:
-        _replace_caddyfile_atomically(path, content, file_mode=file_mode)
+        _replace_caddyfile_atomically(path, content, file_mode=file_mode, owner=(stat_result.st_uid, stat_result.st_gid))
     except OSError as exc:
         if exc.errno not in _INPLACE_WRITE_FALLBACK_ERRNOS:
             raise
-        logger.info(
+        # Expected for a single-file bind mount, so it stays below INFO.
+        logger.debug(
             "Caddyfile %s cannot be replaced atomically (%s); writing in place through the mounted inode.",
             path,
             exc,
@@ -495,7 +511,7 @@ async def _admin_api_reachable(session: AsyncSession) -> bool:
 
 async def get_caddy_runtime_status(session: AsyncSession, *, check_admin_api: bool = True) -> CaddyRuntimeStatus:
     path = await _get_caddyfile_path(session)
-    file_error, _content, marker_present = await _inspect_caddyfile(session)
+    file_error, _content, marker_present = await asyncio.to_thread(_inspect_caddyfile_sync, path)
     admin_api_reachable = await _admin_api_reachable(session) if check_admin_api else False
     last_synced_config_sha256 = await _get_state_value(session, _STATE_KEY_LAST_SYNCED_CONFIG_SHA256)
     persisted_error = await _get_state_value(session, _STATE_KEY_LAST_ERROR)
@@ -514,8 +530,6 @@ async def get_caddy_runtime_status(session: AsyncSession, *, check_admin_api: bo
 
 def _render_generated_site_block(
     site,
-    *,
-    has_security_headers_snippet: bool,
 ) -> str:
     directives = site.caddy_directives
     return build_generated_site_block(
@@ -524,8 +538,7 @@ def _render_generated_site_block(
         caddy_directives=directives,
         ssl_enabled=True,
         import_security_headers=(
-            has_security_headers_snippet
-            and not directives_have_import(directives, "security_headers")
+            not directives_have_import(directives, "security_headers")
             and not directives_have_security_header_block(directives)
         ),
     )
@@ -565,22 +578,31 @@ async def build_full_caddyfile(session: AsyncSession) -> str:
 
     baseline = await _apply_managed_global_options(session, (await get_baseline_caddyfile(session)).strip())
 
-    # Prepend standard snippets that are not already defined in the baseline
     if not snippet_is_defined(baseline, "security_headers"):
         parts.append(SNIPPET_SECURITY_HEADERS)
 
     if baseline:
         parts.append(baseline)
 
-    # Snippets are now guaranteed to be present in the output
-    has_security_snippet = True
 
     sites = await site_repository.list_all(session, enabled_only=True)
+    maintenance_html = (
+        await get_maintenance_page_html(session)
+        if any(site.maintenance_mode for site in sites)
+        else None
+    )
+    tls_snippets = tls_snippet_names(baseline) if maintenance_html is not None else frozenset()
     for site in sorted(sites, key=lambda item: item.domain):
-        parts.append(_render_generated_site_block(
-            site,
-            has_security_headers_snippet=has_security_snippet,
-        ))
+        if site.maintenance_mode and maintenance_html is not None:
+            parts.append(build_maintenance_site_block(
+                name=site.domain,
+                caddy_directives=site.caddy_directives,
+                body_html=maintenance_html,
+                import_security_headers=True,
+                tls_snippets=tls_snippets,
+            ))
+            continue
+        parts.append(_render_generated_site_block(site))
 
     return "\n\n".join(parts)
 
@@ -725,7 +747,7 @@ async def _sync_caddy_configuration_locked(
             config.admin_url,
             settings.caddy_admin_timeout_seconds,
         ) as client:
-            await client.load_config_force(config_payload, force_reload=force)
+            await client.load_config(config_payload, force_reload=force)
     except (CaddyServiceError, ValueError) as exc:
         logger.warning("Caddy Admin API load failed: %s", exc)
         if config.caddyfile_path is not None and previous_caddyfile_content is not None:
@@ -847,7 +869,7 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
                 skipped_count += 1
                 logger.warning("Failed to import site %s: %s", domain, exc)
 
-        global_block_lines = len(parsed.global_block.strip().splitlines()) if parsed.global_block.strip() else 0
+        global_block_lines = len(parsed.global_block.splitlines())
         logger.info(
             "Caddyfile parsed: imported=%d sites, skipped=%d, global_block=%d lines, snippets=%d",
             imported_count,
@@ -856,10 +878,9 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
             len(parsed.snippets),
         )
 
-        # Store global block + snippets as baseline; fall back to the built-in
-        # default when the original Caddyfile has no meaningful content so that
-        # a fresh installation gets a sensible starting configuration.
-        baseline = parsed.global_block.strip() if parsed.global_block else ""
+        # Store global block + snippets as baseline; a Caddyfile without meaningful content
+        # falls back to the built-in default so a fresh install gets a sensible start.
+        baseline = parsed.global_block
         if not baseline and not parsed.snippets and imported_count == 0:
             default_baseline = get_settings().caddy_baseline_caddyfile.strip()
             if default_baseline:
@@ -892,10 +913,8 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
                 error_code=sync_result.error_code,
             )
 
-        # The sync above already persisted the marker-prefixed full config to
-        # disk. Verify it is present instead of overwriting the file with a
-        # marker-only stub, which would drop every site block and leave Caddy
-        # with an empty configuration after a restart.
+        # The sync above persisted the marker-prefixed config; verify it instead of writing a
+        # marker-only stub, which would drop every site block and empty Caddy after a restart.
         file_error, _content, marker_present = await _inspect_caddyfile(session)
         if file_error is not None or not marker_present:
             persistence_error = file_error or "caddyfile_persistence_failed"

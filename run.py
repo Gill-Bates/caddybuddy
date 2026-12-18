@@ -30,9 +30,8 @@ def main() -> None:
 
     settings = get_settings()
 
-    # In reload mode, Uvicorn runs a supervisor process that respawns a worker
-    # on file changes. The banner flag above is inherited by that subprocess.
-    # Exclude the data/ directory so SQLite WAL/SHM churn never triggers reloads.
+    # The reload supervisor's respawned worker inherits the banner flag above; data/ is
+    # excluded so SQLite WAL/SHM churn never triggers reloads.
     reload_excludes = ["data"] if settings.reload else []
 
     config = uvicorn.Config(

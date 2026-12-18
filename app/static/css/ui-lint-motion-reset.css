@@ -1,3 +1,4 @@
+/* !important freezes component and inline motion so UI-lint screenshots are stable. */
 *,
 *::before,
 *::after {

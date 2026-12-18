@@ -339,10 +339,8 @@ class ScreenshotSequencePage extends HeightPage {
 }
 
 test('captureStablePair takes a throwaway screenshot before the compared pair', async () => {
-    // Regression guard for the Chromium touch-emulation quirk where the first
-    // full-page screenshot on a mobile/tablet device flips the hover/pointer
-    // media query match, changing page height mid-pair. captureStablePair
-    // must absorb that flip with an extra capture before shotA/shotB.
+    // captureStablePair absorbs Chromium's first-capture hover/pointer flip on touch
+    // devices with an extra capture before shotA/shotB.
     const page = new ScreenshotSequencePage([1000, 1000, 1000, 1000, 1000, 1000]);
 
     const { shotA, shotB } = await captureStablePair(page, {

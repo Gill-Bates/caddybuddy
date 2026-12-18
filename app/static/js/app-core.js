@@ -56,6 +56,8 @@
         return true;
     };
 
+    // Mirrors Python str.isalnum() in app/services/auth.py: letters and numbers are not special.
+    App.hasSpecialCharacter = (value) => /[^\p{L}\p{N}]/u.test(value);
     App.resolveSameOriginUrl = (rawUrl) => {
         const url = new URL(rawUrl, window.location.origin);
         if (url.origin !== window.location.origin) {
@@ -127,7 +129,6 @@
         return false;
     };
 
-    // Global list of SSE event listeners that modules can register
     const sseEventListeners = new Set();
 
     App.addSseEventListener = (listener) => {
@@ -338,6 +339,9 @@
             sidebar.querySelectorAll("a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])")
         ).filter((element) => element instanceof HTMLElement && element.getClientRects().length > 0);
 
+        // The toggle sits outside the sidebar but is the visible close control, so Tab cycles through it too.
+        const getTrapElements = () => [toggle, ...getFocusableSidebarElements()];
+
         const setPageInert = (enabled) => {
             if (appContent instanceof HTMLElement) {
                 appContent.inert = enabled;
@@ -349,6 +353,29 @@
             }
         };
 
+        // overflow:hidden alone does not stop background scroll on iOS Safari, so the body is
+        // fixed at its offset while the menu is open and the scroll position restored on close.
+        let lockedScrollY = null;
+        const lockPageScroll = () => {
+            if (lockedScrollY !== null) {
+                return;
+            }
+            lockedScrollY = window.scrollY;
+            document.body.style.position = "fixed";
+            document.body.style.top = `-${lockedScrollY}px`;
+            document.body.style.width = "100%";
+        };
+        const unlockPageScroll = () => {
+            if (lockedScrollY === null) {
+                return;
+            }
+            const scrollY = lockedScrollY;
+            lockedScrollY = null;
+            document.body.style.removeProperty("position");
+            document.body.style.removeProperty("top");
+            document.body.style.removeProperty("width");
+            window.scrollTo(0, scrollY);
+        };
         const closeMenu = (restoreFocus = false) => {
             sidebar.classList.remove("is-open");
             backdrop.classList.remove("is-visible");
@@ -357,6 +384,7 @@
             toggle.setAttribute("aria-expanded", "false");
             toggle.setAttribute("aria-label", "Open menu");
             document.body.classList.remove("app-body--menu-open");
+            unlockPageScroll();
             setPageInert(false);
             if (restoreFocus) {
                 toggle.focus({ preventScroll: true });
@@ -370,6 +398,7 @@
             toggle.classList.add("is-active");
             toggle.setAttribute("aria-expanded", "true");
             toggle.setAttribute("aria-label", "Close menu");
+            lockPageScroll();
             document.body.classList.add("app-body--menu-open");
             setPageInert(true);
 
@@ -419,20 +448,14 @@
                 return;
             }
 
-            const focusable = getFocusableSidebarElements();
-            if (focusable.length === 0) {
-                event.preventDefault();
-                toggle.focus({ preventScroll: true });
-                return;
-            }
-
+            const focusable = getTrapElements();
             const first = focusable[0];
             const last = focusable.at(-1);
             if (!(first instanceof HTMLElement) || !(last instanceof HTMLElement)) {
                 return;
             }
 
-            if (!sidebar.contains(document.activeElement)) {
+            if (!focusable.includes(document.activeElement)) {
                 event.preventDefault();
                 first.focus({ preventScroll: true });
                 return;
@@ -441,6 +464,10 @@
             if (event.shiftKey && document.activeElement === first) {
                 event.preventDefault();
                 last.focus({ preventScroll: true });
+            } else if (!event.shiftKey && document.activeElement === first && focusable.length > 1) {
+                // The brand link sits between the toggle and the sidebar in DOM order but is outside the trap.
+                event.preventDefault();
+                focusable[1].focus({ preventScroll: true });
             } else if (!event.shiftKey && document.activeElement === last) {
                 event.preventDefault();
                 first.focus({ preventScroll: true });
@@ -465,6 +492,7 @@
                 desktopMediaQuery.removeListener(handleDesktopChange);
             }
             window.removeEventListener("beforeunload", cleanupMobileMenu);
+            unlockPageScroll();
             delete toggle.dataset.mobileMenuInitialized;
             if (toggle.mobileMenuCleanup === cleanupMobileMenu) {
                 toggle.mobileMenuCleanup = null;
@@ -581,11 +609,8 @@
     // Extra travel past the viewport edge so the toast's box shadow is not left behind.
     const TOAST_EXIT_MARGIN_PX = 12;
 
-    // Stores how far this toast has to travel to leave the viewport completely
-    // (--cb-toast-exit-x/-y in app.css). It depends on the stack's inset and
-    // padding and, in a bottom-anchored stack, on every toast below this one,
-    // so CSS alone cannot know it. Uses the layout position (offsetLeft/Top),
-    // which the slide transform itself does not affect.
+    // The exit distance (--cb-toast-exit-x/-y) depends on the stack layout, so CSS cannot know it;
+    // offsetLeft/Top is used because the slide transform does not affect it.
     App.setToastExitOffset = (toastElement) => {
         const toastStack = toastElement.offsetParent;
         if (!(toastStack instanceof HTMLElement)) {
@@ -611,9 +636,8 @@
                 ? Math.min(delayValue, 60000)
                 : 5000;
 
-            // Bootstrap's Toast plugin is deliberately not used: its autohide
-            // cannot be paused, and its .showing class (opacity:0 during both
-            // show and hide) swallows the slide transition in app.css.
+            // Bootstrap's Toast plugin is avoided: its autohide cannot pause, and its
+            // .showing class (opacity:0 during show and hide) swallows the slide.
             let leaving = false;
             const leave = () => {
                 if (leaving) {
@@ -651,9 +675,8 @@
                     timerId = 0;
                 }
             };
-            // Drive the countdown here and suspend it while the toast is hovered
-            // or holds focus, so a message does not vanish while it is being read
-            // or while the pointer is on its way to the close button.
+            // The countdown pauses on hover and focus so a toast does not vanish
+            // while someone reads it or reaches for the close button.
             const resumeTimer = () => {
                 if (leaving) {
                     return;
@@ -684,10 +707,8 @@
             toastElement.querySelector("[data-toast-dismiss]")?.addEventListener("click", leave);
 
             toastElement.classList.add("show");
-            // Server-rendered toasts already sit at the CSS fallback offset; jump
-            // to the exact one instead of sliding there. The flush also commits
-            // that off-screen start position before entering, otherwise the
-            // browser collapses both states into one style pass and skips the slide.
+            // Jump to the exact offset instead of sliding there, and flush first so the
+            // browser does not merge the start and end states and skip the slide.
             toastElement.style.transition = "none";
             App.setToastExitOffset(toastElement);
             void toastElement.offsetWidth;
@@ -709,8 +730,6 @@
         const toastStack = document.createElement("div");
         // Keep this class list in sync with templates/partials/flashes.html.
         toastStack.className = "toast-container app-toast-stack position-fixed bottom-0 end-0 p-3";
-        toastStack.setAttribute("aria-live", "polite");
-        toastStack.setAttribute("aria-atomic", "true");
         appContent.append(toastStack);
         return toastStack;
     };
@@ -758,12 +777,77 @@
     const confirmModalTitleElement = document.getElementById("confirmActionModalLabel");
     const confirmModalMessageElement = document.getElementById("confirmActionModalMessage");
     const confirmModalAcceptButton = document.getElementById("confirmActionModalAccept");
+    const confirmModalInputWrap = document.getElementById("confirmActionModalInputWrap");
+    const confirmModalInputLabel = document.getElementById("confirmActionModalInputLabel");
+    const confirmModalInput = document.getElementById("confirmActionModalInput");
+    const confirmModalInputError = document.getElementById("confirmActionModalInputError");
     const defaultConfirmAcceptClass = "btn btn-primary";
 
     let confirmActionModal = null;
     let pendingConfirmElement = null;
     let previousActiveConfirmElement = null;
     let pendingConfirmSubmit = false;
+    let pendingConfirmInput = null;
+    let pendingConfirmValue = "";
+    let pendingConfirmResolver = null;
+
+    const hasConfirmInput = () => confirmModalInput instanceof HTMLInputElement
+        && confirmModalInputWrap instanceof HTMLElement;
+
+    const clearConfirmInputError = () => {
+        if (!hasConfirmInput()) {
+            return;
+        }
+        confirmModalInput.setCustomValidity("");
+        confirmModalInput.classList.remove("is-invalid");
+        confirmModalInput.removeAttribute("aria-invalid");
+        if (confirmModalInputError instanceof HTMLElement) {
+            confirmModalInputError.textContent = "";
+        }
+    };
+
+    const configureConfirmInput = (config) => {
+        pendingConfirmInput = config;
+        pendingConfirmValue = "";
+        if (!hasConfirmInput()) {
+            return;
+        }
+        clearConfirmInputError();
+        confirmModalInputWrap.hidden = config === null;
+        confirmModalInput.value = config?.value ?? "";
+        confirmModalInput.type = config?.type || "text";
+        confirmModalInput.required = config !== null && config.required !== false;
+        confirmModalInput.autocomplete = config?.autocomplete || "off";
+        if (config?.inputMode) {
+            confirmModalInput.inputMode = config.inputMode;
+        } else {
+            confirmModalInput.removeAttribute("inputmode");
+        }
+        if (confirmModalInputLabel instanceof HTMLElement) {
+            confirmModalInputLabel.textContent = config?.label || "Value";
+        }
+    };
+
+    const validateConfirmInput = () => {
+        if (pendingConfirmInput === null || !hasConfirmInput()) {
+            return true;
+        }
+        const customMessage = typeof pendingConfirmInput.validate === "function"
+            ? pendingConfirmInput.validate(confirmModalInput.value)
+            : "";
+        confirmModalInput.setCustomValidity(customMessage || "");
+        if (confirmModalInput.checkValidity()) {
+            clearConfirmInputError();
+            return true;
+        }
+        confirmModalInput.classList.add("is-invalid");
+        confirmModalInput.setAttribute("aria-invalid", "true");
+        if (confirmModalInputError instanceof HTMLElement) {
+            confirmModalInputError.textContent = confirmModalInput.validationMessage;
+        }
+        confirmModalInput.focus();
+        return false;
+    };
 
     const getConfirmActionModal = () => {
         if (!(confirmModalElement instanceof HTMLElement) || !window.bootstrap?.Modal) {
@@ -779,6 +863,8 @@
         pendingConfirmSubmit = false;
         pendingConfirmElement = null;
         previousActiveConfirmElement = null;
+        pendingConfirmResolver = null;
+        configureConfirmInput(null);
         if (confirmModalTitleElement instanceof HTMLElement) {
             confirmModalTitleElement.textContent = "Confirm action";
         }
@@ -872,14 +958,46 @@
     if (confirmModalElement instanceof HTMLElement) {
         confirmModalElement.addEventListener("hidden.bs.modal", () => {
             const focusTarget = previousActiveConfirmElement;
+            const resolver = pendingConfirmResolver;
             if (pendingConfirmSubmit) {
+                if (typeof resolver === "function") {
+                    const value = pendingConfirmValue;
+                    resetPendingConfirm();
+                    resolver({ confirmed: true, value });
+                    return;
+                }
+                const targetField = pendingConfirmInput?.target;
+                if (targetField instanceof HTMLInputElement) {
+                    targetField.value = pendingConfirmValue;
+                }
                 submitConfirmedElement();
                 resetPendingConfirm();
                 return;
             }
             resetPendingConfirm();
+            if (typeof resolver === "function") {
+                resolver({ confirmed: false, value: "" });
+            }
             if (focusTarget instanceof HTMLElement && focusTarget.isConnected) {
                 focusTarget.focus();
+            }
+        });
+    }
+
+    if (confirmModalElement instanceof HTMLElement) {
+        confirmModalElement.addEventListener("shown.bs.modal", () => {
+            if (pendingConfirmInput !== null && hasConfirmInput()) {
+                confirmModalInput.focus();
+            }
+        });
+    }
+
+    if (hasConfirmInput()) {
+        confirmModalInput.addEventListener("input", clearConfirmInputError);
+        confirmModalInput.addEventListener("keydown", (event) => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                confirmModalAcceptButton?.click();
             }
         });
     }
@@ -887,10 +1005,39 @@
     if (confirmModalAcceptButton instanceof HTMLButtonElement) {
         confirmModalAcceptButton.addEventListener("click", () => {
             const modal = getConfirmActionModal();
+            if (!validateConfirmInput()) {
+                return;
+            }
+            pendingConfirmValue = pendingConfirmInput !== null && hasConfirmInput() ? confirmModalInput.value : "";
             pendingConfirmSubmit = true;
             modal?.hide();
         });
     }
+
+    // Promise-based use of the shared modal for callers that are not a form button.
+    App.confirmAction = ({ title, message, accept, btnClass, input = null, returnFocus = null } = {}) => {
+        const modal = getConfirmActionModal();
+        if (modal === null || pendingConfirmElement !== null || pendingConfirmResolver !== null) {
+            return Promise.resolve({ confirmed: false, value: "" });
+        }
+        return new Promise((resolve) => {
+            pendingConfirmResolver = resolve;
+            previousActiveConfirmElement = returnFocus instanceof HTMLElement ? returnFocus : null;
+            configureConfirmInput(input);
+            if (confirmModalTitleElement instanceof HTMLElement) {
+                confirmModalTitleElement.textContent = title || "Confirm action";
+            }
+            if (confirmModalMessageElement instanceof HTMLElement) {
+                confirmModalMessageElement.textContent = message || "Continue?";
+            }
+            if (confirmModalAcceptButton instanceof HTMLButtonElement) {
+                const safeClass = App.allowedConfirmButtonClasses.has(btnClass) ? btnClass : "btn-primary";
+                confirmModalAcceptButton.className = `btn ${safeClass}`;
+                confirmModalAcceptButton.textContent = accept || "Continue";
+            }
+            modal.show();
+        });
+    };
 
     document.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) {
@@ -903,6 +1050,17 @@
 
         event.preventDefault();
         event.stopPropagation();
+
+        const ownerForm = button.closest("form");
+        if (
+            ownerForm instanceof HTMLFormElement
+            && !ownerForm.noValidate
+            && !(button instanceof HTMLButtonElement && button.formNoValidate)
+            && !ownerForm.checkValidity()
+        ) {
+            ownerForm.reportValidity();
+            return;
+        }
 
         const modal = getConfirmActionModal();
         if (modal === null) {
@@ -926,6 +1084,19 @@
         previousActiveConfirmElement = button instanceof HTMLElement
             ? button
             : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+
+        const inputTargetName = button.getAttribute("data-confirm-input-target");
+        const inputTarget = inputTargetName && ownerForm instanceof HTMLFormElement
+            ? ownerForm.elements.namedItem(inputTargetName)
+            : null;
+        if (inputTarget instanceof HTMLInputElement) {
+            configureConfirmInput({
+                target: inputTarget,
+                label: button.getAttribute("data-confirm-input-label") || "Current password",
+                type: button.getAttribute("data-confirm-input-type") || "password",
+                autocomplete: button.getAttribute("data-confirm-input-autocomplete") || "current-password",
+            });
+        }
 
         if (confirmModalTitleElement instanceof HTMLElement) {
             confirmModalTitleElement.textContent = button.getAttribute("data-confirm-title") || button.textContent?.trim() || "Confirm action";
@@ -972,10 +1143,10 @@
 
         const rules = {
             length: (p) => p.length >= normalizedMinLength,
-            upper: (p) => /[A-Z]/.test(p),
-            lower: (p) => /[a-z]/.test(p),
-            digit: (p) => /[0-9]/.test(p),
-            special: (p) => /[^A-Za-z0-9]/.test(p),
+            upper: (p) => /\p{Lu}/u.test(p),
+            lower: (p) => /\p{Ll}/u.test(p),
+            digit: (p) => /\p{Nd}/u.test(p),
+            special: (p) => App.hasSpecialCharacter(p),
         };
 
         const checkEls = {};
@@ -983,6 +1154,20 @@
             checkEls[key] = form.querySelector(`[data-check="${key}"]`);
         }
         const matchEl = form.querySelector('[data-check="match"]');
+
+        // CSS glyphs carry no text, so each item gets a hidden state word for screen readers.
+        const stateEls = new Map();
+        const setItemState = (el, passed) => {
+            if (!el) return;
+            let stateEl = stateEls.get(el);
+            if (!stateEl) {
+                stateEl = document.createElement("span");
+                stateEl.className = "visually-hidden";
+                el.append(stateEl);
+                stateEls.set(el, stateEl);
+            }
+            stateEl.textContent = passed ? " (met)" : " (not met)";
+        };
 
         const validate = () => {
             const pw = passwordInput.value;
@@ -994,6 +1179,7 @@
                 if (checkEls[key]) {
                     checkEls[key].classList.toggle("setup-check--pass", passed);
                     checkEls[key].classList.toggle("setup-check--fail", pw.length > 0 && !passed);
+                    setItemState(checkEls[key], passed);
                 }
                 if (!passed) allPassed = false;
             }
@@ -1002,6 +1188,7 @@
             if (matchEl) {
                 matchEl.classList.toggle("setup-check--pass", matchPassed);
                 matchEl.classList.toggle("setup-check--fail", confirm.length > 0 && !matchPassed);
+                setItemState(matchEl, matchPassed);
             }
 
             submitBtn.disabled = !(allPassed && matchPassed);
@@ -1012,10 +1199,35 @@
         validate();
     };
 
-    App.initializeSetupPasswordValidation = (formSelector) => {
-        App.initializePasswordChecklistValidation(formSelector);
-    };
 
+    const readCopySource = (source) => {
+        if (source instanceof HTMLInputElement || source instanceof HTMLTextAreaElement) {
+            return source.value;
+        }
+        if (!(source instanceof HTMLElement)) {
+            return "";
+        }
+        const items = source.querySelectorAll("li");
+        return items.length > 0 ? [...items].map((item) => item.textContent.trim()).join("\n") : source.textContent.trim();
+    };
+    document.addEventListener("click", async (event) => {
+        const button = event.target instanceof Element ? event.target.closest("[data-copy-source]") : null;
+        if (!(button instanceof HTMLButtonElement)) {
+            return;
+        }
+        const text = readCopySource(document.querySelector(button.dataset.copySource || ""));
+        const status = document.querySelector(button.dataset.copyStatus || "");
+        let message = "Copy failed. Select the text and copy it manually.";
+        try {
+            await navigator.clipboard.writeText(text);
+            message = "Copied to clipboard.";
+        } catch {
+            // Clipboard API is unavailable on insecure origins; the message tells the user what to do.
+        }
+        if (status instanceof HTMLElement) {
+            status.textContent = message;
+        }
+    });
     document.addEventListener("DOMContentLoaded", () => {
         for (const form of document.querySelectorAll("[data-password-checklist-form]")) {
             if (!(form instanceof HTMLFormElement) || !form.id) {

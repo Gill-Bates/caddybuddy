@@ -33,12 +33,12 @@ from app.services.certificates import (
 )
 from app.services.runtime_settings import get_caddy_config
 from app.utils.domains import split_domain_names
-from app.utils.ssllabs import validate_ssllabs_host
+from app.utils.ssllabs import ensure_aware_utc, validate_ssllabs_host
 
 logger = logging.getLogger(__name__)
 _CERT_FETCH_TIMEOUT = 5.0
 _CERT_FETCH_CONCURRENCY = 10
-_CERT_CACHE_TTL_SECONDS = 600  # 10 minutes
+_CERT_CACHE_TTL_SECONDS = 10 * 60
 _MAX_CERT_CACHE_ENTRIES = 1000
 _EXPIRING_SOON_DAYS = 7
 _PENDING_ISSUANCE_WINDOW = timedelta(minutes=30)
@@ -114,7 +114,7 @@ class SiteLike(Protocol):
     enabled: bool
 
 
-def _build_certificate_fetch_error_message(exc: Exception) -> str:
+def _build_certificate_fetch_error_message(exc: BaseException) -> str:
     raw_message = str(exc).strip()
     lower_message = raw_message.lower()
 
@@ -167,12 +167,6 @@ def _certificate_fetch_error_info(
 
 
 
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def _is_pending_certificate_request(
     *,
     enabled: bool,
@@ -181,7 +175,7 @@ def _is_pending_certificate_request(
 ) -> bool:
     if not enabled or updated_at is None:
         return False
-    age = now - _as_utc(updated_at)
+    age = now - ensure_aware_utc(updated_at)
     return timedelta(0) <= age <= _PENDING_ISSUANCE_WINDOW
 
 
@@ -367,13 +361,17 @@ async def _get_or_start_certificate_fetch(domain: str) -> tuple[str, Certificate
         if task is None:
             task = asyncio.create_task(_fetch_remote_certificate(domain))
             _cert_fetch_tasks[domain] = task
+            task.add_done_callback(lambda done, key=domain: _release_certificate_fetch(key, done))
 
-    try:
-        return await asyncio.shield(task)
-    finally:
-        async with _cert_cache_lock:
-            if _cert_fetch_tasks.get(domain) is task:
-                _cert_fetch_tasks.pop(domain, None)
+    return await asyncio.shield(task)
+
+
+def _release_certificate_fetch(domain: str, task: asyncio.Task[tuple[str, CertificateInfo]]) -> None:
+    # Release on task completion, not caller exit: a cancelled caller leaves the shielded task running.
+    if _cert_fetch_tasks.get(domain) is task:
+        _cert_fetch_tasks.pop(domain, None)
+    if not task.cancelled():
+        task.exception()  # mark retrieved when every waiter was cancelled
 
 
 
@@ -388,19 +386,17 @@ async def get_certificate_info_for_domains_remote(
     domains: list[str],
 ) -> dict[str, CertificateInfo]:
     """Fetch certificate info for multiple domains with caching.
-    
-    Results are cached for 10 minutes to avoid excessive network requests.
+
+    Results are cached for ``_CERT_CACHE_TTL_SECONDS`` to avoid excessive network requests.
     """
     if not domains:
         return {}
 
-    # Deduplicate and normalize domains
     unique_domains = normalize_domains(domains)
     
     cert_info: dict[str, CertificateInfo] = {}
     domains_to_fetch: list[str] = []
 
-    # Check cache first
     async with _cert_cache_lock:
         for domain in unique_domains:
             if domain in _cert_cache:
@@ -427,7 +423,9 @@ async def get_certificate_info_for_domains_remote(
         cached_at = datetime.now(UTC)
         for i, result in enumerate(results):
             domain = domains_to_fetch[i]
-            if isinstance(result, Exception):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BaseException):
                 logger.error("Certificate fetch failed for %s: %s", domain, result)
                 info = _certificate_fetch_error_info(
                     status="error",
@@ -504,7 +502,7 @@ def has_local_certificate_for_domain_checked(certificates_path: Path | None, dom
         if storage_error:
             return False, True
         return find_certificate_for_domain(certs, normalized_domain) is not None, False
-    except (OSError, PermissionError):
+    except OSError:
         return False, True
 
 
@@ -550,9 +548,8 @@ async def get_certificate_info_for_domains(
 
     combined = {**local_results, **remote_results}
 
-    # 3. If storage is unreadable, mark domains that were not successfully
-    #    validated remotely as storage_unavailable so they are not silently
-    #    treated as "missing".
+    # 3. With unreadable storage, mark domains not validated remotely as storage_unavailable
+    #    so they are not silently treated as "missing".
     if storage_error:
         now = datetime.now(UTC)
         for domain in remaining:
@@ -604,17 +601,17 @@ async def get_caddy_status(session: AsyncSession) -> HostServiceMetrics:
 
 def _collect_domain_counts(sites: Iterable[SiteLike]) -> tuple[int, int]:
     sites_list = list(sites)
-    all_domains = set(normalize_domains([
+    all_domains = normalize_domains([
         domain_name
         for site in sites_list
         for domain_name in split_domain_names(site.domain)
-    ]))
-    enabled_domains = set(normalize_domains([
+    ])
+    enabled_domains = normalize_domains([
         domain_name
         for site in sites_list
         if site.enabled
         for domain_name in split_domain_names(site.domain)
-    ]))
+    ])
     return len(all_domains), len(enabled_domains)
 
 

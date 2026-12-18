@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TypedDict
 
-import httpx
+import httpx2
 import markdown as _markdown
 import nh3
 
@@ -34,9 +34,9 @@ GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 # Dependencies surfaced on the About page (PyPA-normalized names resolved below).
 _KEY_PACKAGES = (
-    "aiosqlite", "bcrypt", "cryptography", "fastapi", "httpx", "itsdangerous",
+    "aiosqlite", "bcrypt", "cryptography", "fastapi", "httpx2", "itsdangerous",
     "jinja2", "markdown", "nh3", "pydantic", "pydantic-settings",
-    "python-multipart", "qrcode", "slowapi", "sqlalchemy", "uvicorn",
+    "python-multipart", "qrcode", "sqlalchemy", "uvicorn",
 )
 
 # Allowed HTML tags/attrs for sanitized changelog rendering.
@@ -209,7 +209,7 @@ def _check_for_updates_blocking(force: bool) -> UpdateInfo:
         result["error"] = "Development version - update check disabled"
     else:
         try:
-            with httpx.Client(timeout=httpx.Timeout(_UPDATE_CHECK_TIMEOUT_SECONDS)) as client:
+            with httpx2.Client(timeout=httpx2.Timeout(_UPDATE_CHECK_TIMEOUT_SECONDS)) as client:
                 response = client.get(
                     GITHUB_API_URL,
                     headers={
@@ -228,17 +228,20 @@ def _check_for_updates_blocking(force: bool) -> UpdateInfo:
             if latest_tag and _is_newer_version(current_version, latest_tag):
                 result["update_available"] = True
                 logger.info("Update available: %s -> %s", current_version, latest_tag)
-        except httpx.HTTPStatusError as exc:
+        except httpx2.HTTPStatusError as exc:
             result["error"] = f"GitHub API error: {exc.response.status_code}"
             logger.warning("Update check failed: %s", exc)
-        except httpx.TimeoutException:
+        except httpx2.TimeoutException:
             result["error"] = "Connection timeout"
-        except httpx.RequestError as exc:
+        except httpx2.RequestError as exc:
             result["error"] = f"Network error: {exc}"
         except (json.JSONDecodeError, ValueError) as exc:
             result["error"] = f"Invalid response: {exc}"
 
     with _update_check_lock:
+        # A transient failure must not replace a known good result.
+        if result["error"] is not None and _update_check_cache is not None and _update_check_cache["error"] is None:
+            return _update_check_cache
         _update_check_cache = result
         _update_check_time = time.monotonic()
     return result

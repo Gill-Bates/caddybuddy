@@ -19,7 +19,6 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv(
     {
         "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_ADMIN_PASSWORD": "unit-test-password",
     }
 )
 
@@ -159,7 +158,6 @@ class CaddyApiTests(unittest.TestCase):
         self.assertEqual(response.json()["sync_status"], "synced")
         self.assertTrue(response.json()["synced"])
         self.assertEqual(response.json()["config_sha256"], "deadbeef")
-        session.flush.assert_awaited_once()
         session.commit.assert_awaited_once()
 
 

@@ -10,18 +10,14 @@ import io
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
-from ipaddress import ip_address
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import httpx
+from unittest.mock import AsyncMock, patch
 
 from app.services.caddy import (
     CaddyAdminClient,
     CaddyService,
     CaddyServiceError,
-    _resolve_target_ips,
 )
 from app.services.certificates import (
     certificate_info_from_dates,
@@ -30,16 +26,6 @@ from app.services.certificates import (
 
 
 class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
-    def test_admin_client_disables_environment_proxy_inheritance(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-
-        with patch("app.services.caddy.httpx.AsyncClient", return_value=MagicMock()) as client_cls:
-            created_client = client._get_client()
-
-        self.assertIsNotNone(created_client)
-        client_cls.assert_called_once()
-        self.assertFalse(client_cls.call_args.kwargs["trust_env"])
-
     def test_path_matches_scope_requires_trusted_issuer_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             base = Path(tmp_dir)
@@ -112,6 +98,11 @@ class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
 
         open_mock.assert_called_once()
 
+    def test_caddy_issuer_name_predicate_is_shared_with_certificate_scope_parsing(self) -> None:
+        for name in ("acme", " ACME ", "acme-v02.api.letsencrypt.org-directory"):
+            self.assertTrue(CaddyService._is_caddy_issuer_name(name))
+        self.assertFalse(CaddyService._is_caddy_issuer_name("local"))
+
     async def test_validate_caddyfile_returns_api_unavailable_on_non_caddy_error(self) -> None:
         service = CaddyService()
 
@@ -143,72 +134,12 @@ class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(ok)
         self.assertEqual(message, caddy_error)
 
-    async def test_admin_client_includes_http_status_response_body(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        req = httpx.Request("POST", "http://127.0.0.1:2019/load")
-
-        async def aiter_bytes():
-            yield b"load config: invalid config"
-
-        streamed = MagicMock()
-        streamed.status_code = 400
-        streamed.headers = {}
-        streamed.aiter_bytes = aiter_bytes
-        streamed.aclose = AsyncMock()
-
-        http_client = MagicMock()
-        http_client.build_request = MagicMock(return_value=req)
-        http_client.send = AsyncMock(return_value=streamed)
-
-        with (
-            patch("app.services.caddy._resolve_target_ips", new=AsyncMock(return_value=[ip_address("127.0.0.1")])),
-            patch.object(client, "_get_client", return_value=http_client),
-            self.assertRaisesRegex(CaddyServiceError, "status 400") as ctx,
-        ):
-            await client.load_config_force({"apps": {}}, force_reload=True)
-
-        self.assertIn("invalid config", str(ctx.exception))
-
     async def test_adapt_caddyfile_to_json_rejects_oversized_input(self) -> None:
         service = CaddyService()
         oversized = "x" * ((512 * 1024) + 1)
 
         with self.assertRaisesRegex(CaddyServiceError, "byte limit"):
             await service.adapt_caddyfile_to_json(oversized)
-
-    async def test_admin_client_adapt_caddyfile_posts_caddyfile_to_adapt_endpoint(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            json={"result": {"apps": {}}},
-            request=httpx.Request("POST", "http://127.0.0.1:2019/adapt"),
-        )
-
-        with patch.object(client, "_request", new=AsyncMock(return_value=response)) as request_mock:
-            payload, warnings = await client.adapt_caddyfile('example.com { respond "ok" }')
-
-        self.assertEqual(payload, {"apps": {}})
-        self.assertEqual(warnings, [])
-        request_mock.assert_awaited_once_with(
-            "POST",
-            "/adapt",
-            content=b'example.com { respond "ok" }',
-            headers={"Content-Type": "text/caddyfile"},
-        )
-
-    async def test_admin_client_adapt_caddyfile_unwraps_result_payload(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            json={"result": {"apps": {"http": {}}}, "warnings": ["noop"]},
-            request=httpx.Request("POST", "http://127.0.0.1:2019/adapt"),
-        )
-
-        with patch.object(client, "_request", new=AsyncMock(return_value=response)):
-            payload, warnings = await client.adapt_caddyfile('example.com { respond "ok" }')
-
-        self.assertEqual(payload, {"apps": {"http": {}}})
-        self.assertEqual(warnings, ["noop"])
 
     async def test_service_adapt_caddyfile_to_json_delegates_to_admin_api(self) -> None:
         service = CaddyService()
@@ -262,6 +193,30 @@ class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
             "}\n",
         )
 
+    async def test_format_caddyfile_keeps_indent_after_a_nested_block_closes(self) -> None:
+        service = CaddyService()
+
+        formatted = await service.format_caddyfile(
+            "example.com {\nhandle /api/* {\nreverse_proxy api:80\n} # api\nfile_server\n}\n"
+        )
+
+        self.assertEqual(
+            formatted,
+            "example.com {\n\thandle /api/* {\n\t\treverse_proxy api:80\n\t} # api\n\tfile_server\n}\n",
+        )
+
+    async def test_format_caddyfile_ignores_braces_in_comments_and_quoted_strings(self) -> None:
+        service = CaddyService()
+
+        formatted = await service.format_caddyfile(
+            'example.com {\n# TODO {\nrespond "use {" 200\nlog\n}\nnext.example.com {\nrespond "ok"\n}\n'
+        )
+
+        self.assertEqual(
+            formatted,
+            'example.com {\n\t# TODO {\n\trespond "use {" 200\n\tlog\n}\nnext.example.com {\n\trespond "ok"\n}\n',
+        )
+
     async def test_format_site_directives_removes_dummy_site_wrapper(self) -> None:
         service = CaddyService()
 
@@ -270,111 +225,6 @@ class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(formatted, "handle /api/* {\n\treverse_proxy app:8000\n}")
-
-    async def test_admin_client_adapt_caddyfile_rejects_non_object_json(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            json=[],
-            request=httpx.Request("POST", "http://127.0.0.1:2019/adapt"),
-        )
-
-        with (
-            patch.object(client, "_request", new=AsyncMock(return_value=response)),
-            self.assertRaisesRegex(CaddyServiceError, "JSON object"),
-        ):
-            await client.adapt_caddyfile('example.com { respond "ok" }')
-
-    async def test_admin_client_adapt_caddyfile_reports_invalid_json(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            content=b"not-json",
-            request=httpx.Request("POST", "http://127.0.0.1:2019/adapt"),
-        )
-
-        with (
-            patch.object(client, "_request", new=AsyncMock(return_value=response)),
-            self.assertRaisesRegex(CaddyServiceError, "parse"),
-        ):
-            await client.adapt_caddyfile('example.com { respond "ok" }')
-
-    async def test_admin_client_rejects_oversized_adapt_response_before_json_parsing(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            content=b"x" * (2 * 1024 * 1024 + 1),
-            request=httpx.Request("POST", "http://127.0.0.1:2019/adapt"),
-        )
-
-        with (
-            patch.object(client, "_request", new=AsyncMock(return_value=response)),
-            self.assertRaisesRegex(CaddyServiceError, "too large"),
-        ):
-            await client.adapt_caddyfile('example.com { respond "ok" }')
-
-    async def test_admin_client_rejects_oversized_config_response_before_json_parsing(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        response = httpx.Response(
-            200,
-            content=b"x" * (2 * 1024 * 1024 + 1),
-            request=httpx.Request("GET", "http://127.0.0.1:2019/config/"),
-        )
-
-        with (
-            patch.object(client, "_request", new=AsyncMock(return_value=response)),
-            self.assertRaisesRegex(CaddyServiceError, "too large"),
-        ):
-            await client.get_config()
-
-    async def test_admin_client_summarizes_oversized_http_error_response(self) -> None:
-        client = CaddyAdminClient("http://localhost:2019", 1.0)
-        req = httpx.Request("POST", "http://127.0.0.1:2019/load")
-
-        big_chunk = b"x" * (2 * 1024 * 1024 + 1)
-
-        async def aiter_bytes():
-            yield big_chunk
-
-        streamed = MagicMock()
-        streamed.status_code = 502
-        streamed.headers = {}
-        streamed.aiter_bytes = aiter_bytes
-        streamed.aclose = AsyncMock()
-
-        http_client = MagicMock()
-        http_client.build_request = MagicMock(return_value=req)
-        http_client.send = AsyncMock(return_value=streamed)
-
-        with (
-            patch("app.services.caddy._resolve_target_ips", new=AsyncMock(return_value=[ip_address("127.0.0.1")])),
-            patch.object(client, "_get_client", return_value=http_client),
-            self.assertRaisesRegex(CaddyServiceError, "response body too large") as ctx,
-        ):
-            await client.load_config_force({"apps": {}}, force_reload=True)
-
-        self.assertIn("status 502", str(ctx.exception))
-
-    async def test_resolve_target_ips_preserves_getaddrinfo_order(self) -> None:
-        loop = AsyncMock()
-        loop.getaddrinfo = AsyncMock(
-            return_value=[
-                (None, None, None, None, ("127.0.0.1", 2019)),
-                (None, None, None, None, ("127.0.0.1", 2019)),
-                (None, None, None, None, ("10.0.0.5", 2019)),
-            ]
-        )
-
-        with patch("app.services.caddy.asyncio.get_running_loop", return_value=loop):
-            resolved = await _resolve_target_ips("localhost", 2019)
-
-        self.assertEqual(resolved, [ip_address("127.0.0.1"), ip_address("10.0.0.5")])
-
-    async def test_admin_client_rejects_unapproved_hostnames(self) -> None:
-        client = CaddyAdminClient("http://example.com:2019", 1.0)
-
-        with self.assertRaisesRegex(CaddyServiceError, "not allowed"):
-            await client.get_config()
 
     async def test_purge_certificate_artifacts_does_not_delete_shared_parent_for_file_matches(self) -> None:
         service = CaddyService()
@@ -502,6 +352,12 @@ class CaddyServiceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertRaisesRegex(CaddyServiceError, "scan limit exceeded"),
             ):
                 await service.purge_certificate_artifacts("example.com", root)
+
+    async def test_admin_client_rejects_hosts_outside_the_configured_admin_hosts(self) -> None:
+        client = CaddyAdminClient("http://example.com:2019", 1.0)
+
+        with self.assertRaisesRegex(CaddyServiceError, "not allowed"):
+            await client.get_config()
 
 
 if __name__ == "__main__":

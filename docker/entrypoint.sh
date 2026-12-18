@@ -4,9 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-# CaddyBuddy Container Entrypoint
 # Runs as root to bootstrap directories/permissions, then drops to app user.
-#
 
 set -eu
 
@@ -16,9 +14,6 @@ DATA_PATH="/app/data"
 CADDYFILE_PATH="/app/Caddyfile"
 DEFAULT_CERT_PATH="/var/lib/caddy/.local/share/caddy/certificates"
 
-# -----------------------------------------------------------------------------
-# Bootstrap: Create required directories and fix ownership (runs as root)
-# -----------------------------------------------------------------------------
 require_tools() {
     if ! command -v gosu >/dev/null 2>&1; then
         echo "ERROR: gosu is required but not installed." >&2
@@ -33,18 +28,12 @@ has_setfacl() {
 bootstrap_data_directory() {
     mkdir -p "$DATA_PATH"
 
-    # Repair only entries that do not already have the right owner, rather
-    # than gate one recursive chown on the top directory's owner. The top
-    # directory's owner says nothing about its content: a volume re-mounted
-    # from elsewhere can have a correctly-owned top directory over files
-    # left behind with a different owner underneath.
+    # Repair each wrongly owned entry: a correctly owned top directory says nothing
+    # about its content, e.g. on a volume re-mounted from elsewhere.
     find "$DATA_PATH" \( ! -uid "$APP_UID" -o ! -gid "$APP_GID" \) \
         -exec chown "${APP_UID}:${APP_GID}" '{}' +
 }
 
-# -----------------------------------------------------------------------------
-# Verify mounted Caddyfile and writable runtime directories
-# -----------------------------------------------------------------------------
 verify_caddyfile_mount() {
     if [ ! -e "$CADDYFILE_PATH" ]; then
         echo "WARNING: Caddyfile is missing at $CADDYFILE_PATH." >&2
@@ -85,16 +74,8 @@ ensure_caddy_cert_permissions() {
             ;;
     esac
 
-    # Canonicalize before any further checks: '..' segments, repeated
-    # slashes, and symlinks must not let an unsafe-looking path resolve to
-    # something dangerous (e.g. "/var/.." resolves to "/", which the old
-    # check - comparing the raw string to "/" - would not have caught).
-    # Use -m, not -f: -f requires every component but the last to already
-    # exist and prints nothing otherwise, which made the default certificate
-    # path abort startup whenever no Caddy storage was mounted. -m
-    # canonicalizes symlinks and '..' segments with no existence
-    # requirement, so an absent path still resolves and is handled by the
-    # "[ ! -e ]" no-op below instead of being treated as unresolvable.
+    # Canonicalize '..', repeated slashes and symlinks before any check; -m, unlike -f,
+    # needs no existing components, so an absent path still reaches the no-op below.
     cert_dir="$(readlink -m -- "$cert_dir" 2>/dev/null || true)"
     if [ -z "$cert_dir" ]; then
         echo "ERROR: could not resolve CB_CADDY_CERTIFICATES_PATH" >&2
@@ -109,6 +90,10 @@ ensure_caddy_cert_permissions() {
     fi
 
     if [ ! -e "$cert_dir" ]; then
+        # Without DAC_READ_SEARCH, a caddy-owned 0700 parent makes -e fail with EACCES, like an absent path.
+        if ls -d -- "$cert_dir" 2>&1 | grep -qi 'permission denied'; then
+            echo "WARNING: cannot access $cert_dir; add the DAC_READ_SEARCH capability so certificate ACLs can be repaired." >&2
+        fi
         return 0
     fi
 
@@ -128,23 +113,8 @@ ensure_caddy_cert_permissions() {
         current="$(dirname "$current")"
     done
 
-    # Existing tree: directories get list+traverse, plus a default ACL (with
-    # an explicit mask) so issuer/domain directories Caddy creates later
-    # inherit the same access without this script having to run again.
-    # CaddyBuddy only ever parses *.crt files (see app/services/certificates.py)
-    # to read expiry/SAN/issuer metadata - it never opens the private keys or
-    # ACME account metadata (*.key, *.json) stored alongside them, so only
-    # *.crt files are granted read access.
-    #
-    # Residual limitation: a POSIX default ACL sets the *initial* ACL of a
-    # new file, but a later chmod recomputes that file's ACL mask from its
-    # own mode bits and can zero out the granted access again (verified:
-    # chmod 600 on an inherited-ACL file leaves the named-user entry with
-    # effective "---"). Caddy typically chmods private keys this way, which
-    # only reinforces why they are excluded above; if *.crt files themselves
-    # were ever written with restrictive permissions, this default ACL alone
-    # would not survive that either, and re-running this routine after a
-    # renewal would be the only fix.
+    # Directories get rx plus a default ACL so dirs Caddy creates later inherit it; only
+    # *.crt is readable, because CaddyBuddy never opens the keys or ACME metadata.
     find "$cert_dir" -type d -exec setfacl -m "u:${APP_UID}:rx" -d -m "u:${APP_UID}:rx,mask::rwx" '{}' + \
         || acl_failures=$((acl_failures + 1))
     find "$cert_dir" -type f -name '*.crt' -exec setfacl -m "u:${APP_UID}:r" '{}' + \
@@ -186,10 +156,6 @@ verify_data_permissions() {
     fi
 }
 
-# -----------------------------------------------------------------------------
-# Main
-# -----------------------------------------------------------------------------
-
 exec_as_app() {
     exec gosu "${APP_UID}:${APP_GID}" /bin/bash -eu -c '
 if python -c "from app.utils.banner import print_banner_once; print_banner_once()"; then
@@ -204,12 +170,10 @@ if [ "$#" -eq 0 ]; then
     exit 1
 fi
 
-# Bootstrap as root
 require_tools
 bootstrap_data_directory
 verify_caddyfile_mount
 verify_data_permissions
 ensure_caddy_cert_permissions
 
-# Drop privileges and exec the main command as app user
 exec_as_app "$@"

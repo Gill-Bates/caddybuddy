@@ -40,7 +40,9 @@ async def home_page(
 
     runtime_status = await get_caddy_runtime_status(session, check_admin_api=False)
 
-    show_confetti = request.session.pop("show_onboarding_confetti", False)
+    show_confetti = (
+        request.session.pop("show_onboarding_confetti", False) if "show_onboarding_confetti" in request.session else False
+    )
     metrics = await get_dashboard_shell_metrics(session)
     ssllabs_history_ranges = available_history_ranges(await get_ssllabs_history_retention_days(session))
     return render_template(

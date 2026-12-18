@@ -9,9 +9,11 @@ from __future__ import annotations
 import os
 import re
 import unittest
+from base64 import b64encode
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import itsdangerous
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
@@ -215,6 +217,27 @@ class CSRFMiddlewareTests(_SecurityTestEnvMixin, unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "CSRF token missing or invalid"})
 
+    def test_oversized_urlencoded_body_is_rejected_before_buffering(self) -> None:
+        app = self._build_app()
+        oversized = b"csrf_token=x&pad=" + b"a" * (2 * 1024 * 1024)
+
+        with self._settings_patch(), TestClient(app) as client:
+            client.get("/login")
+            client.cookies.set("caddybuddy_session", client.cookies.get("session") or "session-cookie")
+            declared = client.post(
+                "/api/protected",
+                content=oversized,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            streamed = client.post(
+                "/api/protected",
+                content=iter([oversized[:1024], oversized[1024:]]),
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+
+        self.assertEqual(declared.status_code, 413)
+        self.assertEqual(streamed.status_code, 413)
+
     def test_cookie_authenticated_api_request_accepts_valid_csrf_header(self) -> None:
         app = self._build_app()
 
@@ -291,6 +314,24 @@ class CSRFMiddlewareTests(_SecurityTestEnvMixin, unittest.TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json(), {"detail": "CSRF token missing or invalid"})
 
+    def test_signed_cookie_with_corrupt_payload_yields_empty_session(self) -> None:
+        secret = "unit-test-secret-key-for-testing"
+        app = FastAPI()
+        app.add_middleware(RequestAwareSessionMiddleware, secret_key=secret)
+
+        @app.get("/probe")
+        async def probe(request: Request) -> dict[str, int]:
+            return {"keys": len(request.session)}
+
+        signer = itsdangerous.TimestampSigner(secret)
+        payloads = (b"!!not-base64!!", b64encode(b"[1, 2]"), b64encode(b"{broken"))
+        with TestClient(app) as client:
+            for payload in payloads:
+                client.cookies.set("session", signer.sign(payload).decode("utf-8"))
+                response = client.get("/probe")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"keys": 0})
+
     def test_forwarded_proto_header_alone_does_not_enable_hsts(self) -> None:
         app = FastAPI()
         app.add_middleware(self._csrf_module.SecurityHeadersMiddleware)
@@ -303,6 +344,17 @@ class CSRFMiddlewareTests(_SecurityTestEnvMixin, unittest.TestCase):
             response = client.get("/", headers={"X-Forwarded-Proto": "https"})
 
         self.assertNotIn("strict-transport-security", response.headers)
+
+
+class TrackedSessionTests(unittest.TestCase):
+    def test_pop_marks_modified_only_when_key_existed(self) -> None:
+        from app.middleware.session import _TrackedSession
+
+        session = _TrackedSession({"a": 1})
+        self.assertIsNone(session.pop("missing", None))
+        self.assertFalse(session.modified)
+        self.assertEqual(session.pop("a"), 1)
+        self.assertTrue(session.modified)
 
 
 class UserSessionFingerprintTests(unittest.IsolatedAsyncioTestCase):

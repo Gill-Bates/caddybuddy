@@ -10,7 +10,7 @@ SQLAlchemy ORM entities for CaddyBuddy's SQLite database.
 | File | Description |
 |------|-------------|
 | `base.py` | `DeclarativeBase` subclass and shared mixins (e.g. `TimestampMixin`), plus a custom `TypeDecorator`. |
-| `entities.py` | All ORM entities: `User`, `CaddyBuddyState`, `CaddyfileSnapshot`, `CaddyConfigVersion`, `CaddySyncEvent`, `Site`, `SslLabsTarget`, `SslLabsScan`, `SslLabsRankHistory`, `AppSetting`. |
+| `entities.py` | All ORM entities: `User`, `CaddyBuddyState`, `CaddyfileSnapshot`, `CaddyConfigVersion`, `CaddySyncEvent`, `Site`, `SslLabsTarget`, `SslLabsScan`, `SslLabsRankHistory`, `AppSetting`, `Passkey`, `PasskeyChallenge`. |
 | `__init__.py` | Package marker (`"""ORM models for CaddyBuddy."""`). |
 
 ## For AI Agents

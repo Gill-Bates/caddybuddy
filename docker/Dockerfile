@@ -1,25 +1,38 @@
 # syntax=docker/dockerfile:1.7
+# Builder and runtime share one Python base digest (docker/Dockerfile.wheels; tests/test_private_wheels.py).
+ARG PYTHON_IMAGE=python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f
 
-# The stages begin from the same refreshed base image. Builder-only packages
-# are installed separately, so this does not promise an identical final
-# package set between builder and runtime.
-FROM python:3.13-slim AS base
+# The tested gillbates-* wheels arrive as the named context `wheels` (ci.yml job `wheels`, or
+# ./wheel-artifact/wheels locally); this empty stage only keeps the file parseable.
+FROM scratch AS wheels
+
+# uv only exports the locked public requirements here; it never reaches the runtime stage.
+FROM ${UV_IMAGE} AS uv
+FROM ${PYTHON_IMAGE} AS requirements
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --from=uv /uv /usr/local/bin/uv
+RUN --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
+    --mount=type=bind,source=uv.lock,target=/src/uv.lock \
+    cd /src \
+    && uv export --frozen --no-dev --no-emit-project --no-annotate --no-header | { grep -v '^gillbates-' || true; } > /requirements.txt \
+    && test -s /requirements.txt
+
+FROM ${PYTHON_IMAGE} AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
-# Debian's default apt post-invoke hook deletes downloaded .deb files after
-# every install, which would empty the BuildKit cache mount below before it
-# ever pays off across builds.
+# Debian's apt post-invoke hook deletes downloaded .deb files after every install,
+# which would empty the BuildKit apt cache mounts before they pay off.
 RUN rm -f /etc/apt/apt.conf.d/docker-clean \
     && echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/keep-cache
 
-# A release build uses --pull --no-cache so this upgrade is evaluated against
-# the current Debian archive rather than a cached layer.
+# A cached layer can hide new Debian fixes; Trivy gates fixable findings.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends
+    && apt-get upgrade -y
 
 FROM base AS builder
 
@@ -27,33 +40,23 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 WORKDIR /build
 
-# Leverage BuildKit APT caching to speed up builds with native dependencies.
-# /var/cache/apt and /var/lib/apt are cache mounts, not image layers, so
-# nothing here needs (or benefits from) an `rm -rf .../lists/*` afterwards.
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt-get update \
-    && apt-get install --no-install-recommends -y build-essential
-
 # Create isolated virtual environment, so it can be copied into the runtime
 # stage as one self-contained directory.
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    python -m pip install --upgrade pip setuptools wheel
-
-# Dependencies are deliberately unpinned. Each fresh build resolves the
-# newest compatible package set for its target platform.
-COPY pyproject.toml ./
-
-# Leverage BuildKit pip caching to avoid re-downloading unchanged packages
-RUN --mount=type=cache,target=/root/.cache/pip \
-    set -euo pipefail; \
-    python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"]))' > /tmp/requirements.txt; \
-    python -m pip install -r /tmp/requirements.txt; \
-    rm -f /tmp/requirements.txt; \
-    python -m pip check \
+# Public dependencies install from the hashed uv.lock export (wheels only, so no compiler is
+# needed); the gillbates-* wheels come from the `wheels` context, selected by uv.lock.
+RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
+    --mount=type=bind,from=requirements,source=/requirements.txt,target=/tmp/requirements.txt \
+    --mount=type=bind,source=tools/private_wheels.py,target=/tmp/private_wheels.py \
+    --mount=type=bind,source=uv.lock,target=/tmp/uv.lock \
+    python -m pip install --require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt \
+    && python /tmp/private_wheels.py --lock /tmp/uv.lock wheels /tmp/libs-wheels > /tmp/wheel-paths \
+    && python -m pip install --no-deps $(cat /tmp/wheel-paths) \
+    && rm -f /tmp/wheel-paths \
+    && python -m pip check \
+    && find /opt/venv -type d -name __pycache__ -path '*/gillbates_*' -prune -exec rm -rf {} + \
     && python -m pip uninstall -y --root-user-action=ignore pip
 
 FROM base AS runtime
@@ -64,6 +67,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \
+    && apt-get upgrade -y \
     && apt-get install --no-install-recommends -y acl ca-certificates gosu
 
 RUN groupadd --system --gid 1000 app \
@@ -75,25 +79,12 @@ WORKDIR /app
 # removed in the builder, so it does not add a redundant runtime layer.
 COPY --from=builder /opt/venv /opt/venv
 
-# Nothing installs packages at runtime, and pip ships its dependencies
-# vendored under pip/_vendor with a CycloneDX manifest (bom.cdx.json) that
-# scanners read as an installed-package inventory - reporting the vendored
-# versions (setuptools, msgpack) as if the application depended on them.
-# The runtime stage starts fresh from `base` (python:3.13-slim), so its own
-# /usr/local interpreter still carries pip even though the builder's copy
-# was removed from /opt/venv above; both must be stripped.
+# The runtime stage starts from `base`, so /usr/local still carries pip; strip it too, because
+# scanners read its vendored bom.cdx.json as application dependencies.
 RUN /usr/local/bin/python3 -m pip uninstall -y --root-user-action=ignore pip
 
-# Application code stays root-owned and world-readable, never writable by
-# the app user it runs as - only /app/data (below) needs to be. A process
-# that can write into its own import path can plant a module there for the
-# next privileged reader to import; see the HEALTHCHECK below for why that
-# matters here specifically.
-# Docker preserves build-context modes by default. Git only records the
-# executable bit, so a host file made 0600 can otherwise enter the image
-# unreadable to the unprivileged app process. Normalize copied files and
-# directories explicitly: applying COPY --chmod=0644 to a directory tree
-# would remove its traversal bit too.
+# Code stays root-owned and not writable by the app user (only /app/data is). Modes are
+# normalized because Git keeps only the exec bit; COPY --chmod=0644 on a tree drops traversal.
 COPY app ./app
 COPY run.py ./run.py
 COPY pyproject.toml ./pyproject.toml
@@ -105,20 +96,16 @@ RUN find app -type d -exec chmod 0755 {} + \
     && python -m compileall -q app run.py \
     && install -d -o app -g app -m 0700 /app/data
 
-# Build metadata and the changelog change for every release but are not needed
-# to compile the application, so copying them afterwards preserves the
-# application layer. CHANGELOG.md is a runtime asset, not just documentation:
-# the About page reads it from base_dir (/app) and renders it as sanitized HTML,
-# so an image without it shows "Changelog not found".
+# Copied late to keep the application layer cached; CHANGELOG.md is a runtime asset
+# (the About page reads it from /app), so the image must carry it.
 COPY --chmod=0644 BUILD_INFO ./BUILD_INFO
 COPY --chmod=0644 CHANGELOG.md ./CHANGELOG.md
 
 # NOTE: No USER directive here - entrypoint runs as root to fix
 # volume permissions, then drops to app user before exec.
 
-# Build metadata last: GIT_SHA/BUILD_DATE/APP_VERSION are unique to every
-# build, so anything placed after them would lose its layer cache on every
-# single build. Nothing below this point depends on them except the label.
+# Build metadata last: these values change on every build, so anything after them
+# would lose its layer cache.
 ARG APP_VERSION=dev
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
@@ -132,9 +119,8 @@ LABEL org.opencontainers.image.version=$APP_VERSION \
 
 EXPOSE 8000
 
-# Runs as the same uid the main process drops to (not root, see ENTRYPOINT).
-# -I strips PYTHONPATH/user-site and the CWD from sys.path. HTTPConnection
-# connects directly to loopback, never follows redirects, and requires 200.
+# Runs as the uid the main process drops to; -I strips PYTHONPATH, user-site and the CWD
+# from sys.path. The check does not follow redirects and requires 200.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD gosu 1000:1000 python -I -c "\
 import http.client as h, os, sys; \

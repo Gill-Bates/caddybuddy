@@ -9,9 +9,12 @@ from __future__ import annotations
 import unittest
 
 from app.utils.caddyfile import (
+    _has_roughly_balanced_braces,
+    _split_top_level_directives,
     build_domain_directives,
     build_domain_site_preview,
     build_generated_site_block,
+    build_maintenance_site_block,
     directives_have_import,
     directives_have_log_block,
     directives_have_security_header_block,
@@ -19,6 +22,7 @@ from app.utils.caddyfile import (
     extract_upstream_from_directives,
     prepare_domain_directives,
     snippet_is_defined,
+    tls_snippet_names,
 )
 
 
@@ -73,6 +77,21 @@ class CaddyfileUtilsTests(unittest.TestCase):
             tls_directives=None,
             basic_auth_directives=None,
             custom_directives="import /etc/caddy/*",
+        )
+
+        self.assertIn("Custom directive 'import' is not allowed.", result.errors)
+
+    def test_prepare_domain_directives_blocks_import_in_single_line_block(self) -> None:
+        result = prepare_domain_directives(
+            upstream="127.0.0.1:8000",
+            reverse_proxy_options=None,
+            encode_directives=None,
+            header_directives=None,
+            request_body_directives=None,
+            log_directives=None,
+            tls_directives=None,
+            basic_auth_directives=None,
+            custom_directives="handle /x { import foo }",
         )
 
         self.assertIn("Custom directive 'import' is not allowed.", result.errors)
@@ -141,6 +160,13 @@ class CaddyfileUtilsTests(unittest.TestCase):
 
         self.assertTrue(preview.startswith("example.com, www.example.com {"))
 
+    def test_brace_counting_ignores_comments_and_quoted_strings(self) -> None:
+        directives = '# note }\nhandle {\n    respond "}"\n}\nrespond "a { b"'
+
+        self.assertEqual(len(_split_top_level_directives(directives)), 3)
+        self.assertTrue(_has_roughly_balanced_braces(directives))
+        self.assertFalse(_has_roughly_balanced_braces("handle {\n    respond ok\n"))
+
 
 class SmartImportHelpersTests(unittest.TestCase):
     # --- snippet_is_defined ---
@@ -208,6 +234,10 @@ class SmartImportHelpersTests(unittest.TestCase):
         directives = '# header {\n#     Strict-Transport-Security "max-age=31536000"\n# }'
         self.assertFalse(directives_have_security_header_block(directives))
 
+    def test_directives_have_security_header_block_tolerates_blank_and_comment_lines(self) -> None:
+        directives = "header {\n    X-A a\n\n    # note\n    X-Frame-Options DENY\n}"
+        self.assertTrue(directives_have_security_header_block(directives))
+
     def test_directives_have_security_header_block_detects_inline_header(self) -> None:
         self.assertTrue(directives_have_security_header_block('header X-Frame-Options "DENY"'))
 
@@ -270,6 +300,73 @@ class SmartImportHelpersTests(unittest.TestCase):
         import_pos = block.index("import security_headers")
         directive_pos = block.index("reverse_proxy")
         self.assertLess(import_pos, directive_pos)
+
+    def test_build_maintenance_site_block_keeps_tls_and_log_but_replaces_handlers(self) -> None:
+        block = build_maintenance_site_block(
+            name="example.com, www.example.com",
+            caddy_directives="tls {\n    dns cloudflare token\n}\nreverse_proxy backend:8080\nlog {\n    output stdout\n}",
+            body_html="<h1>Down</h1>",
+            import_security_headers=True,
+        )
+
+        self.assertTrue(block.startswith("example.com, www.example.com {\n    import security_headers\n"))
+        self.assertIn("    tls {\n        dns cloudflare token\n    }", block)
+        self.assertIn("    log {\n        output stdout\n    }", block)
+        self.assertNotIn("reverse_proxy", block)
+        self.assertIn('header Content-Type "text/html; charset=utf-8"', block)
+        self.assertRegex(block, r"respond `<!DOCTYPE html>.*<main[^>]*>.*<div[^>]*><h1>Down</h1></div></main></body></html>` 503\n}$")
+
+    def test_maintenance_page_template_has_no_caddyfile_syntax(self) -> None:
+        # The template is embedded verbatim in a backtick token: braces would be expanded as
+        # placeholders, and "#" could be stripped as a comment by the Caddyfile helpers.
+        block = build_maintenance_site_block(
+            name="example.com",
+            caddy_directives=None,
+            body_html="<p>Down</p>",
+            import_security_headers=False,
+        )
+        respond_line = next(line for line in block.splitlines() if line.strip().startswith("respond "))
+        page = respond_line.strip().removeprefix("respond `").removesuffix("` 503")
+
+        for character in "{}`#":
+            with self.subTest(character=character):
+                self.assertNotIn(character, page)
+
+    def test_build_maintenance_site_block_keeps_only_imports_of_tls_snippets(self) -> None:
+        baseline = (
+            "(cf_dns) {\n    tls {\n        dns cloudflare token\n    }\n}\n\n"
+            "(proxy_app) {\n    handle {\n        reverse_proxy app:80\n    }\n}\n"
+        )
+        snippets = tls_snippet_names(baseline)
+
+        block = build_maintenance_site_block(
+            name="example.com",
+            caddy_directives="import cf_dns\nimport proxy_app",
+            body_html="<p>Down</p>",
+            import_security_headers=False,
+            tls_snippets=snippets,
+        )
+
+        self.assertEqual(snippets, frozenset({"cf_dns"}))
+        self.assertIn("    import cf_dns\n", block)
+        self.assertNotIn("proxy_app", block)
+
+    def test_build_maintenance_site_block_escapes_caddy_syntax_in_page(self) -> None:
+        block = build_maintenance_site_block(
+            name="example.com",
+            caddy_directives=None,
+            body_html='<p>{$SECRET} {env.HOME} `x`\n<a href="https://e.com/?q={v}">y</a></p>',
+            import_security_headers=False,
+        )
+        respond_line = next(line for line in block.splitlines() if line.strip().startswith("respond "))
+        page = respond_line.strip().removeprefix("respond `").removesuffix("` 503")
+
+        self.assertNotIn("{", page)
+        self.assertNotIn("}", page)
+        self.assertNotIn("`", page)
+        self.assertIn("&#123;$SECRET&#125; &#123;env.HOME&#125; &#96;x&#96;", page)
+        self.assertIn('href="https://e.com/?q=&#123;v&#125;"', page)
+        self.assertEqual(len(block.splitlines()), 5)
 
 
 if __name__ == "__main__":

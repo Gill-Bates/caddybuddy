@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -17,11 +17,11 @@ from sqlalchemy.orm import aliased
 from app.models.entities import Site, SslLabsRankHistory, SslLabsScan, SslLabsTarget
 from app.schemas.ssllabs import (
     SSLLABS_ACTIVE_SCAN_STATUSES,
+    SSLLABS_EXCLUSIVE_ACTIVE_SCAN_STATUSES,
     SslLabsScanStatus,
 )
 from app.utils.domains import split_domain_names
 
-ACTIVE_SCAN_STATUSES = frozenset(SSLLABS_ACTIVE_SCAN_STATUSES)
 ACTIVE_SCAN_STALE_AFTER = timedelta(hours=2)
 _MAX_DUE_TARGET_LIMIT = 500
 _TLS_OFF_RE = re.compile(r"(?im)^\s*tls\s+off\s*$")
@@ -51,15 +51,6 @@ def site_uses_https(site: Site) -> bool:
 
 
 class SslLabsRepository:
-    async def _has_active_scan(
-        self,
-        session: AsyncSession,
-        target_id: int,
-        *,
-        now: datetime,
-    ) -> bool:
-        return await self.get_active_scan_for_target(session, target_id, now=now) is not None
-
     async def sync_targets(self, session: AsyncSession, sites: list[Site]) -> list[SslLabsTarget]:
         now = datetime.now(UTC)
         desired_keys: dict[tuple[int, str], Site] = {}
@@ -85,7 +76,7 @@ class SslLabsRepository:
         for key, target in existing_by_key.items():
             if key in desired_keys:
                 continue
-            if await self._has_active_scan(session, target.id, now=now):
+            if await self.get_active_scan_for_target(session, target.id, now=now) is not None:
                 continue
             await session.delete(target)
 
@@ -169,7 +160,7 @@ class SslLabsRepository:
         stale_cutoff = active_scan_cutoff(now) if now is not None else None
         conditions = [
             SslLabsScan.target_id == target_id,
-            SslLabsScan.status.in_(tuple(ACTIVE_SCAN_STATUSES)),
+            SslLabsScan.status.in_(SSLLABS_ACTIVE_SCAN_STATUSES),
         ]
         if stale_cutoff is not None:
             conditions.append(func.coalesce(SslLabsScan.next_poll_at, SslLabsScan.started_at) >= stale_cutoff)
@@ -195,6 +186,23 @@ class SslLabsRepository:
         if active_scan is not None:
             return None
 
+        # The unique index has no age limit, so a row orphaned by a crash must be closed first.
+        await session.execute(
+            update(SslLabsScan)
+            .where(
+                SslLabsScan.target_id == target.id,
+                SslLabsScan.status.in_(SSLLABS_EXCLUSIVE_ACTIVE_SCAN_STATUSES),
+                func.coalesce(SslLabsScan.next_poll_at, SslLabsScan.started_at) < active_scan_cutoff(effective_now),
+            )
+            .values(
+                status="failed",
+                error_code="stale_scan",
+                error_message="Scan was abandoned and closed after exceeding the active-scan time limit.",
+                completed_at=effective_now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+
         try:
             async with session.begin_nested():
                 scan = SslLabsScan(
@@ -206,7 +214,7 @@ class SslLabsRepository:
                 session.add(scan)
                 await session.flush()
         except IntegrityError:
-            return await self.get_active_scan_for_target(session, target.id, now=effective_now)
+            return None
         return scan
 
     async def record_rank_history(

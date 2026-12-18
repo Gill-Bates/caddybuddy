@@ -25,6 +25,46 @@ def tearDownModule() -> None:
     _ENV.restore()
 
 
+class UpdateCheckCacheTests(unittest.TestCase):
+    def test_transient_failure_keeps_known_update_result(self) -> None:
+        import httpx2
+
+        import app.services.about as about_module
+
+        good = {
+            "update_available": True,
+            "current_version": "1.0.0",
+            "latest_version": "2.0.0",
+            "release_url": "https://example.invalid/r",
+            "published_at": None,
+            "error": None,
+        }
+        with (
+            patch.object(about_module, "_update_check_cache", good),
+            patch.object(about_module, "_update_check_time", 0.0),
+            patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
+            patch.object(about_module.httpx2, "Client", side_effect=httpx2.ConnectTimeout("t")),
+        ):
+            result = about_module._check_for_updates_blocking(force=True)
+            self.assertIs(result, good)
+            self.assertIs(about_module._update_check_cache, good)
+
+    def test_failure_is_cached_when_no_good_result_exists(self) -> None:
+        import httpx2
+
+        import app.services.about as about_module
+
+        with (
+            patch.object(about_module, "_update_check_cache", None),
+            patch.object(about_module, "_update_check_time", 0.0),
+            patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
+            patch.object(about_module.httpx2, "Client", side_effect=httpx2.ConnectTimeout("t")),
+        ):
+            result = about_module._check_for_updates_blocking(force=True)
+            self.assertEqual(result["error"], "Connection timeout")
+            self.assertIs(about_module._update_check_cache, result)
+
+
 class UIAboutTests(unittest.TestCase):
     def setUp(self) -> None:
         _ENV.apply()

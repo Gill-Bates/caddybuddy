@@ -1,54 +1,80 @@
 <p align="center">
-  <img src="app/static/img/caddybuddy_1c.svg" width="400" alt="CaddyBuddy logo">
+  <img src="docs/assets/caddybuddy-logo-light.svg#gh-light-mode-only" width="400" alt="CaddyBuddy logo">
+  <img src="docs/assets/caddybuddy-logo-dark.svg#gh-dark-mode-only" width="400" alt="CaddyBuddy logo">
 </p>
 
-<p align="center">
-  A lightweight GUI for Caddy Web Server with Certificate Management
-</p>
+<h2 align="center">A lightweight GUI for Caddy Web Server with Certificate Management</h2>
 
 <p align="center">
   <a href="https://github.com/Gill-Bates/caddybuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/caddybuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/docker/pulls/giiibates/caddybuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
-  <a href="https://gill-bates.github.io/caddybuddy/"><img src="https://img.shields.io/badge/docs-GitHub%20Pages-0f766e?logo=materialformkdocs&logoColor=white" alt="Documentation"></a>
-  <img src="https://img.shields.io/badge/platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Platform">
+  <a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 
-CaddyBuddy provides guided onboarding, site and Caddyfile management, certificate visibility and renewal, weekly or monthly SSL Labs assessments, and health monitoring from a server-rendered FastAPI application. Authentication combines CSRF protection, invisible anti-bot checks, rate limiting, optional passkey (WebAuthn) sign-in, and optional TOTP two-factor authentication.
+<p align="center">
+  <a href="https://gill-bates.github.io/caddybuddy/getting-started/quick-start/"><img src="https://img.shields.io/badge/Quick%20Start-168B75?style=for-the-badge&logo=docker&logoColor=white" alt="Quick Start"></a>
+  <a href="https://gill-bates.github.io/caddybuddy/"><img src="https://img.shields.io/badge/Documentation-34495E?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
+  <a href="https://gill-bates.github.io/caddybuddy/changelog/"><img src="https://img.shields.io/badge/Changelog-34495E?style=for-the-badge&logo=keepachangelog&logoColor=white" alt="Changelog"></a>
+</p>
 
 ## Screenshots
 
 <p align="center">
-  <img src=".github/img/screen_1.jpeg" alt="Sign In" width="80%" style="border-radius: 6px; margin-bottom: 16px;">
-</p>
-<p align="center">
-  <img src=".github/img/screen_2.jpeg" alt="Dashboard" width="80%" style="border-radius: 6px; margin-bottom: 16px;">
-</p>
-<p align="center">
-  <img src=".github/img/screen_3.jpeg" alt="SSL Labs rank history" width="80%" style="border-radius: 6px;">
+  <img src=".github/img/screen_2.jpeg" alt="CaddyBuddy dashboard" width="800"><br>
+  <em>Dashboard — Caddy status, sites, and certificates at a glance.</em>
 </p>
 
-## Quick Start
+<details>
+  <summary align="center"><b>More screenshots</b></summary>
+  <br>
+  <p align="center">
+    <img src=".github/img/screen_1.jpeg" alt="CaddyBuddy sign-in screen" width="800"><br>
+    <em>Sign in — password, passkey, and optional two-factor authentication.</em>
+  </p>
+  <p align="center">
+    <img src=".github/img/screen_3.jpeg" alt="CaddyBuddy SSL Labs rank history" width="800"><br>
+    <em>SSL Labs — grade history per scanned domain.</em>
+  </p>
+</details>
+
+---
+
+## ✨ Features
+
+| Category | Highlights |
+|---|---|
+| **Onboarding** | Guided first run that verifies the Caddy Admin API and makes CaddyBuddy the configuration manager |
+| **Sites** | Create, validate, enable, disable, and deploy site blocks with one or more domains; per-site maintenance mode with an editable maintenance page |
+| **Caddyfile** | Editor for the managed configuration with syntax validation and deployment through the Admin API |
+| **Certificates** | Certificate state and remaining validity per domain, with renewal actions |
+| **SSL Labs** | Assessments on demand or on a weekly or monthly schedule, with grade history |
+| **Security** | CSRF protection, invisible anti-bot checks, rate limiting, passkeys (WebAuthn), optional two-factor authentication (TOTP), and Admin API targets limited to loopback and private addresses |
+
+---
+
+## 🚀 Getting Started
 
 ```bash
 export CB_SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
-CADDYBUDDY_VERSION=latest docker compose -f docker/docker-compose.yml.example up -d
+docker compose -f docker/docker-compose.yaml up -d
 ```
 
-Generate this secret once and save it securely for future starts. Reuse the same value with the existing data directory: by default it also protects password hashes and TOTP secrets, so changing it can prevent existing users from signing in.
+The Compose file mounts `/etc/caddy/Caddyfile` and Caddy's certificate storage `/var/lib/caddy/.local/share/caddy`; both must exist on the host before the start, see the [Quick Start](https://gill-bates.github.io/caddybuddy/getting-started/quick-start/).
 
-Open `http://127.0.0.1:8000`, create the initial administrator account, and complete the onboarding wizard.
+Generate the secret once and store it safely. Reuse it with the existing data directory: it also protects password hashes and TOTP secrets, so a changed value can lock existing users out.
 
-## Documentation
+Open `http://127.0.0.1:8000`, create the initial administrator account, and complete the onboarding wizard. After onboarding, CaddyBuddy owns the active Caddy configuration; do not edit the managed Caddyfile with another tool at the same time.
 
-Full installation, configuration, operation, and development documentation:
+For installation, configuration, and operation, see the **[Documentation](https://gill-bates.github.io/caddybuddy/)**. Images are published on [Docker Hub](https://hub.docker.com/r/giiibates/caddybuddy).
 
-**https://gill-bates.github.io/caddybuddy/**
-
-Additional links: [Docker Hub](https://hub.docker.com/r/giiibates/caddybuddy) · [Releases](https://github.com/Gill-Bates/caddybuddy/releases) · [Changelog](CHANGELOG.md)
+---
 
 ## License
 
-CaddyBuddy is distributed under the [MIT License](LICENSE).
+CaddyBuddy is released under the [Mozilla Public License 2.0](LICENSE). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/tnsteinerx">

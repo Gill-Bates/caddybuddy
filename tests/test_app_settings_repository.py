@@ -15,10 +15,14 @@ from unittest.mock import AsyncMock
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.models.base import Base
-from app.repositories.app_settings import AppSettingsRepository
+from app.models.entities import _APP_SETTING_KEYS
+from app.repositories.app_settings import DEFAULTS, AppSettingsRepository
 
 
 class AppSettingsRepositoryTests(unittest.IsolatedAsyncioTestCase):
+    def test_defaults_cover_exactly_the_model_key_set(self) -> None:
+        self.assertEqual(set(DEFAULTS), set(_APP_SETTING_KEYS))
+
     async def test_get_rejects_unknown_key(self) -> None:
         repository = AppSettingsRepository()
         session = SimpleNamespace()

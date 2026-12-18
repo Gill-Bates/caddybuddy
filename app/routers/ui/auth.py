@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config.limiter import limiter
+from app.config.limiter import rate_limit
 from app.config.settings import get_settings
 from app.database.session import get_db_session
 from app.dependencies.web import (
@@ -25,8 +25,8 @@ from app.dependencies.web import (
     redirect_to,
     render_template,
     user_session_fingerprint,
-    validate_csrf_token,
 )
+from app.models.entities import User
 from app.repositories.users import user_repository
 from app.services.auth import (
     PASSWORD_MIN_LENGTH,
@@ -90,6 +90,7 @@ async def _render_login_failure(
 
 def _pending_otp_challenge(request: Request) -> tuple[int, str, str] | None:
     """Return the current session-bound OTP challenge, clearing invalid state."""
+    now = time.time()
     try:
         user_id = int(request.session.get("otp_pending_user_id"))
         created_at = float(request.session.get("otp_pending_created_at"))
@@ -98,9 +99,9 @@ def _pending_otp_challenge(request: Request) -> tuple[int, str, str] | None:
         return None
     if (
         user_id <= 0
-        or created_at <= 0
+        or not 0 < created_at <= now
         or not fingerprint
-        or time.time() - created_at > _OTP_CHALLENGE_TTL_SECONDS
+        or now - created_at > _OTP_CHALLENGE_TTL_SECONDS
     ):
         request.session.clear()
         return None
@@ -126,12 +127,6 @@ def _render_otp_challenge(
     )
 
 
-async def _validate_csrf_only(request: Request) -> None:
-    """Validate the CSRF token for POST actions that do not otherwise use form data."""
-    form = await request.form()
-    validate_csrf_token(request, str(form.get("csrf_token", "")))
-
-
 @router.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
     current_user = await get_session_user(request, session)
@@ -148,6 +143,7 @@ async def login_page(request: Request, session: AsyncSession = Depends(get_db_se
         context={
             "safe_next_url": safe_next_url,
             "setup_mode": setup_mode,
+            "setup_username": get_settings().default_admin_username if setup_mode else "",
             "passkey_login_available": not setup_mode and await passkey_service.any_registered(session),
             "password_policy_min_length": PASSWORD_MIN_LENGTH,
             "password_policy_message": PASSWORD_POLICY_MESSAGE,
@@ -156,8 +152,7 @@ async def login_page(request: Request, session: AsyncSession = Depends(get_db_se
     )
 
 
-@router.post("/setup")
-@limiter.limit("10/minute")
+@router.post("/setup", dependencies=[Depends(rate_limit('10/minute'))])
 async def setup_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
     if await user_repository.exists_any(session):
         return redirect_to("/login")
@@ -176,6 +171,7 @@ async def setup_action(request: Request, session: AsyncSession = Depends(get_db_
                 "safe_next_url": "/",
                 "setup_mode": True,
                 "setup_error": message,
+                "setup_username": get_settings().default_admin_username,
                 "password_policy_min_length": PASSWORD_MIN_LENGTH,
                 "password_policy_message": PASSWORD_POLICY_MESSAGE,
                 **_captcha_context(),
@@ -221,8 +217,18 @@ async def setup_action(request: Request, session: AsyncSession = Depends(get_db_
     return redirect_to("/onboarding")
 
 
-@router.post("/login")
-@limiter.limit("5/minute;20/hour")
+async def _complete_login(request: Request, session: AsyncSession, user: User) -> None:
+    """Record the login, start the browser session and flash the greeting."""
+    await user_repository.update_last_login(session, user, datetime.now(UTC))
+    initialize_user_session(request, user)
+    await commit_and_flash(
+        session,
+        request,
+        flashes=(("success", f"Welcome back, {user.username}."),),
+    )
+
+
+@router.post("/login", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
 async def login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
     form = await validated_csrf_form(request)
     username = str(form.get("username", "")).strip()
@@ -287,13 +293,7 @@ async def login_action(request: Request, session: AsyncSession = Depends(get_db_
     if user.otp_enabled:
         initialize_pending_otp_session(request, user, next_path=safe_next(next_path))
         return redirect_to("/login/otp")
-    await user_repository.update_last_login(session, user, datetime.now(UTC))
-    initialize_user_session(request, user)
-    await commit_and_flash(
-        session,
-        request,
-        flashes=(("success", f"Welcome back, {user.username}."),),
-    )
+    await _complete_login(request, session, user)
     return redirect_to(safe_next(next_path))
 
 
@@ -306,8 +306,7 @@ async def otp_login_page(request: Request) -> Response:
     return _render_otp_challenge(request, next_path=next_path)
 
 
-@router.post("/login/otp")
-@limiter.limit("5/minute;20/hour")
+@router.post("/login/otp", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
 async def otp_login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
     challenge = _pending_otp_challenge(request)
     if challenge is None:
@@ -318,14 +317,18 @@ async def otp_login_action(request: Request, session: AsyncSession = Depends(get
     if len(code) > _MAX_OTP_CODE_LENGTH:
         code = ""
     user = await user_repository.get_by_id(session, user_id)
-    if user is None or not hmac.compare_digest(challenge_fingerprint, user_session_fingerprint(user)):
+    if (
+        user is None
+        or not user.is_active
+        or not hmac.compare_digest(challenge_fingerprint, user_session_fingerprint(user))
+    ):
         request.session.clear()
         return redirect_to("/login")
     method = await auth_service.verify_otp_factor(session, user, code)
     if method is None:
         log_authentication_failure(
             request,
-            username=user.username if user is not None else None,
+            username=user.username,
             reason="invalid_otp",
             status_code=403,
         )
@@ -336,13 +339,7 @@ async def otp_login_action(request: Request, session: AsyncSession = Depends(get
             error_message="Invalid authentication code.",
         )
 
-    await user_repository.update_last_login(session, user, datetime.now(UTC))
-    initialize_user_session(request, user)
-    await commit_and_flash(
-        session,
-        request,
-        flashes=(("success", f"Welcome back, {user.username}."),),
-    )
+    await _complete_login(request, session, user)
     logger.info("OTP login completed using %s for username=%r", method, user.username)
     return redirect_to(next_path)
 
@@ -350,13 +347,13 @@ async def otp_login_action(request: Request, session: AsyncSession = Depends(get
 @router.post("/login/otp/cancel")
 async def cancel_otp_login(request: Request) -> Response:
     """Discard a pending second-factor challenge so the sign-in form is reachable again."""
-    await _validate_csrf_only(request)
+    await validated_csrf_form(request)
     request.session.clear()
     return redirect_to("/login")
 
 
 @router.post("/logout")
-async def logout_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
-    await _validate_csrf_only(request)
+async def logout_action(request: Request) -> Response:
+    await validated_csrf_form(request)
     request.session.clear()
     return redirect_to("/login")

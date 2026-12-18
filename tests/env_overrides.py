@@ -15,8 +15,6 @@ from app.config.settings import get_settings
 TEST_ENV: Mapping[str, str] = MappingProxyType({
     "CB_SECRET_KEY": "unit-test-secret-key-for-testing",
     "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-    "CB_ADMIN_PASSWORD": "UnitTestPassword-123A",
-    "CADDYBUDDY_ADMIN_PASSWORD": "UnitTestPassword-123A",
 })
 
 
@@ -43,3 +41,9 @@ class ModuleEnv:
             else:
                 os.environ[key] = original_value
         get_settings.cache_clear()
+def clear_auth_key_caches() -> None:
+    """Drop the cached key derivations of ``app.services.auth``; import is lazy so env is set first."""
+    import app.services.auth as auth_module
+    auth_module._password_pepper_bytes.cache_clear()
+    auth_module._otp_fernet.cache_clear()
+    auth_module._recovery_code_key.cache_clear()

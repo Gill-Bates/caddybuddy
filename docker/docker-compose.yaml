@@ -1,0 +1,53 @@
+# Set CB_SECRET_KEY in the environment or in docker/.env before starting Compose.
+services:
+  caddybuddy:
+    image: giiibates/caddybuddy:${CADDYBUDDY_VERSION:-latest}
+    container_name: caddybuddy
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TZ: ${TZ:-Etc/UTC}
+      CB_SECRET_KEY: "${CB_SECRET_KEY:?required - generate with openssl rand -base64 32}"
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+      CB_CADDY_CERTIFICATES_PATH: /var/lib/caddy/.local/share/caddy/certificates
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Used only by the root entrypoint before it drops to the app user: CHOWN for the data directory,
+    # DAC_READ_SEARCH and FOWNER to enter Caddy's 0700 storage and set ACLs on its caddy-owned files.
+    cap_add:
+      - CHOWN
+      - DAC_READ_SEARCH
+      - FOWNER
+      - SETUID
+      - SETGID
+    volumes:
+      - type: bind
+        source: /etc/caddy/Caddyfile
+        target: /app/Caddyfile
+        read_only: false
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./data
+        target: /app/data
+        read_only: false
+        bind:
+          create_host_path: true
+      - type: bind
+        source: /var/lib/caddy/.local/share/caddy
+        target: /var/lib/caddy/.local/share/caddy
+        read_only: false
+        bind:
+          create_host_path: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -7,25 +7,25 @@
 import asyncio
 import html
 import logging
-import re
 import time
 from contextlib import asynccontextmanager, suppress
-from inspect import isawaitable
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from slowapi import _rate_limit_exceeded_handler
-from slowapi.errors import RateLimitExceeded
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.config.limiter import limiter, update_rate_limit_enabled
+from app.config.limiter import (
+    RateLimitExceededError,
+    limiter,
+    update_rate_limit_enabled,
+)
 from app.config.settings import Settings, get_settings
 from app.database.session import dispose_engine, get_session_factory, init_database
-from app.dependencies.web import push_flash, render_template
+from app.dependencies.web import push_flash, render_template, safe_redirect_path
 from app.middleware.csrf import CSRFMiddleware, SecurityHeadersMiddleware
 from app.middleware.session import RequestAwareSessionMiddleware
 from app.routers.api import router as api_router
@@ -33,7 +33,6 @@ from app.routers.caddy_api import router as caddy_api_router
 from app.routers.passkeys import router as passkeys_router
 from app.routers.ui import router as ui_router
 from app.services.auth import PASSWORD_MIN_LENGTH, PASSWORD_POLICY_MESSAGE
-from app.services.caddy import caddy_service
 from app.services.caddyfile_manager import (
     get_caddy_runtime_status,
     onboard_caddy,
@@ -42,12 +41,13 @@ from app.services.caddyfile_manager import (
     sync_succeeded,
 )
 from app.services.events import event_bus
+from app.services.passkeys import passkey_service
 from app.services.runtime_settings import get_rate_limit_enabled
 from app.services.ssllabs import ssllabs_service
+from app.utils.hidden_captcha import HONEYPOT_FIELD_NAME, issue_captcha_token
 from app.utils.security_logging import log_authentication_failure
 
 logger = logging.getLogger(__name__)
-_UNSAFE_REDIRECT_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 _STARTUP_RECONCILE_RETRYABLE_ERROR_CODES = {"caddy_admin_unavailable"}
 _STARTUP_RECONCILE_BLOCKED_PATHS = (
     ("/api/caddy/onboard", {"POST"}),
@@ -57,6 +57,9 @@ _STARTUP_RECONCILE_BLOCKED_PATHS = (
     ("/caddyfile", {"POST"}),
     ("/caddyfile/onboard", {"POST"}),
     ("/sites", {"POST"}),
+    ("/settings/maintenance-page", {"POST"}),
+    ("/onboarding/enable-admin-api", {"POST"}),
+    ("/onboarding/execute", {"POST"}),
 )
 
 
@@ -65,7 +68,6 @@ def _request_expects_json(request: Request) -> bool:
     requested_with = request.headers.get("x-requested-with", "").lower()
     return (
         request.url.path.startswith("/api/")
-        or request.url.path.startswith("/caddy-api/")
         or "application/json" in accept
         or requested_with == "xmlhttprequest"
     )
@@ -84,7 +86,7 @@ def _is_caddy_startup_reconcile_blocked_request(request: Request) -> bool:
             return True
         if path == prefix:
             return True
-    if path.startswith("/sites/") and path.endswith(("/delete", "/renew-certificate")):
+    if path.startswith("/sites/") and path.endswith(("/delete", "/renew-certificate", "/maintenance")):
         return method == "POST"
     return False
 
@@ -126,19 +128,20 @@ def _safe_rate_limit_redirect_path(request: Request) -> str:
         return fallback
 
     path = parsed.path if parsed.path.startswith("/") else fallback
-    decoded_path = unquote(path)
-
-    if (
-        not decoded_path.startswith("/")
-        or decoded_path.startswith(("//", "/\\"))
-        or _UNSAFE_REDIRECT_PATH_RE.search(path)
-        or _UNSAFE_REDIRECT_PATH_RE.search(decoded_path)
-    ):
-        return fallback
-    return decoded_path
+    return unquote(safe_redirect_path(path, fallback=fallback))
 
 
-async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
+async def _passkey_login_available() -> bool:
+    # Best effort: a failing lookup must not turn the 429 page into a 500.
+    try:
+        async with get_session_factory()() as session:
+            return await passkey_service.any_registered(session)
+    except Exception:
+        logger.warning("Passkey availability lookup failed for the rate-limit page.", exc_info=True)
+        return False
+
+
+async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceededError):
     """Return JSON for API routes and flash+redirect for browser UI routes."""
     if request.url.path in {"/login", "/login/otp"}:
         log_authentication_failure(
@@ -149,10 +152,11 @@ async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
         )
 
     if _request_expects_json(request):
-        response = _rate_limit_exceeded_handler(request, exc)
-        if isawaitable(response):
-            return await response
-        return response
+        return JSONResponse(
+            {"error": f"Rate limit exceeded: {exc.limit}"},
+            status_code=429,
+            headers={"Retry-After": str(exc.retry_after)},
+        )
 
     if request.url.path == "/login/otp":
         if "session" not in request.scope:
@@ -186,8 +190,11 @@ async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceeded):
             context={
                 "safe_next_url": "/",
                 "setup_mode": request.url.path == "/setup",
+                "passkey_login_available": request.url.path == "/login" and await _passkey_login_available(),
                 "password_policy_min_length": PASSWORD_MIN_LENGTH,
                 "password_policy_message": PASSWORD_POLICY_MESSAGE,
+                "captcha_token": issue_captcha_token(get_settings().secret_key.get_secret_value()),
+                "honeypot_field": HONEYPOT_FIELD_NAME,
             },
             status_code=429,
         )
@@ -321,7 +328,8 @@ async def lifespan(application: FastAPI):
             update_rate_limit_enabled(rate_limit_enabled)
             logger.info("Rate limiting %s", "enabled" if rate_limit_enabled else "disabled")
 
-            application.state.caddy_status = await get_caddy_runtime_status(session)
+            # The reconcile task probes the Admin API itself and retries; do not block startup on it.
+            application.state.caddy_status = await get_caddy_runtime_status(session, check_admin_api=False)
             application.state.caddy_reconcile_ready = False
 
         # Reconcile Caddy in the background so startup does not block while
@@ -342,7 +350,6 @@ async def lifespan(application: FastAPI):
             application.state.caddy_reconcile_task = None
         await ssllabs_service.shutdown()
         await event_bus.shutdown()
-        await caddy_service.aclose()
         await dispose_engine()
 
 
@@ -355,12 +362,9 @@ def create_app() -> FastAPI:
 
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _handle_rate_limit_exceeded)
-    # Middleware executes in reverse registration order (last added = outermost).
-    # Required order (outer → inner): SecurityHeaders → Session → startup gate → CSRF.
-    # CSRF reads request.session, so it must run inside RequestAwareSessionMiddleware.
-    # Do not reorder the session/security/CSRF chain; the startup gate intentionally
-    # sits between Session and CSRF so mutating requests are blocked before routes run.
+    app.add_exception_handler(RateLimitExceededError, _handle_rate_limit_exceeded)
+    # Last added runs outermost; required order outer → inner: SecurityHeaders → Session →
+    # startup gate → CSRF, because CSRF reads request.session and the gate blocks mutations first.
     app.add_middleware(
         CSRFMiddleware,
     )

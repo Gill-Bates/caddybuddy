@@ -25,7 +25,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.services import caddyfile_manager
+from app.services import caddyfile_manager, runtime_settings
 
 
 def tearDownModule() -> None:
@@ -157,6 +157,18 @@ class CaddyOnboardingFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(status.onboarding_required)
         self.assertEqual(status.error, "caddyfile_too_large")
 
+    async def test_runtime_status_rejects_caddyfile_between_adapt_limit_and_old_read_ceiling(self) -> None:
+        caddyfile_path = self.temp_path / "Caddyfile"
+        self.current_caddyfile_path = caddyfile_path
+        caddyfile_path.write_text("x" * (1024 * 1024), encoding="utf-8")
+        async with self.session_factory() as session:
+            with (
+                patch.object(caddyfile_manager, "get_settings", return_value=self._settings(caddyfile_path)),
+                patch.object(caddyfile_manager, "_admin_api_reachable", new=AsyncMock(return_value=True)),
+            ):
+                status = await caddyfile_manager.get_caddy_runtime_status(session)
+        self.assertEqual(status.error, "caddyfile_too_large")
+
     async def test_get_baseline_caddyfile_falls_back_to_unmanaged_config_snippets(self) -> None:
         caddyfile_path = self.temp_path / "Caddyfile"
         self.current_caddyfile_path = caddyfile_path
@@ -255,6 +267,42 @@ example.com {
         self.assertNotIn("import default_log", rendered)
         self.assertIn("app.example.com {", rendered)
 
+    async def test_build_full_caddyfile_renders_maintenance_page_for_stopped_sites(self) -> None:
+        caddyfile_path = self.temp_path / "Caddyfile"
+        self.current_caddyfile_path = caddyfile_path
+        caddyfile_path.write_text("", encoding="utf-8")
+
+        async with self.session_factory() as session:
+            session.add_all([
+                Site(
+                    site_name="App",
+                    domain="app.example.com",
+                    upstream_url="http://backend:8080",
+                    caddy_directives="reverse_proxy backend:8080",
+                    enabled=True,
+                ),
+                Site(
+                    site_name="Shop",
+                    domain="shop.example.com",
+                    upstream_url="http://shop:8080",
+                    caddy_directives="reverse_proxy shop:8080",
+                    enabled=True,
+                    maintenance_mode=True,
+                ),
+            ])
+            await runtime_settings.set_maintenance_page_html(session, "<h1>Shop is down</h1>")
+            await session.commit()
+
+            rendered = await caddyfile_manager.build_full_caddyfile(session)
+
+        app_block = rendered[rendered.index("app.example.com {"):rendered.index("shop.example.com {")]
+        shop_block = rendered[rendered.index("shop.example.com {"):]
+        self.assertIn("reverse_proxy backend:8080", app_block)
+        self.assertNotIn("respond", app_block)
+        self.assertNotIn("reverse_proxy", shop_block)
+        self.assertIn("import security_headers", shop_block)
+        self.assertRegex(shop_block, r"respond `<!DOCTYPE html>.*<h1>Shop is down</h1>.*` 503")
+
     async def test_onboard_imports_snapshot_replaces_marker_and_syncs(self) -> None:
         caddyfile_path = self.temp_path / "Caddyfile"
         self.current_caddyfile_path = caddyfile_path
@@ -272,7 +320,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_config,
             ):
@@ -328,7 +376,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -365,7 +413,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -376,7 +424,7 @@ example.com {
                 patch.object(caddyfile_manager, "get_settings", return_value=self._settings(caddyfile_path)),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_config,
             ):
@@ -420,15 +468,39 @@ example.com {
         real_open = Path.open
 
         def fake_open(self: Path, *args: object, **kwargs: object):
-            if self.name == ".Caddyfile.caddybuddy.tmp":
-                raise PermissionError(errno.EACCES, "Permission denied")
             return real_open(self, *args, **kwargs)  # type: ignore[arg-type]
 
-        with patch.object(caddyfile_manager.Path, "open", new=fake_open):
+        with (
+            patch.object(caddyfile_manager.tempfile, "mkstemp", side_effect=PermissionError(errno.EACCES, "Permission denied")),
+            patch.object(caddyfile_manager.Path, "open", new=fake_open),
+        ):
             caddyfile_manager._write_caddyfile_sync(caddyfile_path, "managed\ncontent\n")
 
         self.assertEqual(caddyfile_path.read_text(encoding="utf-8"), "managed\ncontent\n")
-        self.assertFalse((self.temp_path / ".Caddyfile.caddybuddy.tmp").exists())
+
+    def test_write_caddyfile_sync_ignores_symlink_at_legacy_temp_name(self) -> None:
+        caddyfile_path = self.temp_path / "Caddyfile"
+        caddyfile_path.write_text("example.com {}\n", encoding="utf-8")
+        os.chmod(caddyfile_path, 0o640)
+        victim = self.temp_path / "victim.txt"
+        victim.write_text("keep\n", encoding="utf-8")
+        (self.temp_path / ".Caddyfile.caddybuddy.tmp").symlink_to(victim)
+        caddyfile_manager._write_caddyfile_sync(caddyfile_path, "managed\n")
+        self.assertEqual(caddyfile_path.read_text(encoding="utf-8"), "managed\n")
+        self.assertEqual(caddyfile_path.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(victim.read_text(encoding="utf-8"), "keep\n")
+        self.assertEqual(
+            [p.name for p in self.temp_path.iterdir() if p.name.startswith(".Caddyfile.caddybuddy-")], []
+        )
+
+    def test_write_caddyfile_sync_preserves_owner(self) -> None:
+        caddyfile_path = self.temp_path / "Caddyfile"
+        caddyfile_path.write_text("example.com {}\n", encoding="utf-8")
+        stat_before = caddyfile_path.stat()
+        with patch.object(caddyfile_manager.os, "chown") as chown:
+            caddyfile_manager._write_caddyfile_sync(caddyfile_path, "managed\n")
+        chown.assert_called_once()
+        self.assertEqual(chown.call_args.args[1:], (stat_before.st_uid, stat_before.st_gid))
 
     async def test_operation_guard_times_out_when_file_lock_cannot_be_acquired(self) -> None:
         lock_path = self.temp_path / "data" / ".caddybuddy.caddy.lock"
@@ -460,7 +532,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -472,7 +544,7 @@ example.com {
                 patch.object(caddyfile_manager, "_admin_api_reachable", new=AsyncMock(return_value=True)),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_config,
             ):
@@ -498,7 +570,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -520,7 +592,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_config,
             ):
@@ -546,7 +618,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -569,7 +641,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_config,
             ):
@@ -610,7 +682,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -633,7 +705,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(side_effect=CaddyServiceError("Caddy Admin API request timed out.")),
                 ),
             ):
@@ -660,7 +732,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ),
             ):
@@ -683,7 +755,7 @@ example.com {
                 ),
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(side_effect=CaddyServiceError("Caddy Admin API request failed with status 500.")),
                 ),
             ):
@@ -695,7 +767,7 @@ example.com {
         # The raw Admin API detail is logged, not surfaced; the result stays generic.
         self.assertEqual(result.error, "Caddy Admin API unavailable.")
 
-    async def test_sync_adapts_via_admin_client_and_calls_load_config_force(self) -> None:
+    async def test_sync_adapts_via_admin_client_and_calls_load_config(self) -> None:
         caddyfile_path = self.temp_path / "Caddyfile"
         caddyfile_path.write_text(caddyfile_manager.MANAGED_CADDYFILE_MARKER + "\n", encoding="utf-8")
         self.current_caddyfile_path = caddyfile_path
@@ -722,7 +794,7 @@ example.com {
                 ) as adapt_mock,
                 patch.object(
                     caddyfile_manager.CaddyAdminClient,
-                    "load_config_force",
+                    "load_config",
                     new=AsyncMock(return_value=None),
                 ) as load_mock,
             ):
@@ -754,7 +826,7 @@ example.com {
             ),
             patch.object(
                 caddyfile_manager.CaddyAdminClient,
-                "load_config_force",
+                "load_config",
                 new=AsyncMock(return_value=None),
             ) as load_config,
         ):
@@ -810,7 +882,7 @@ async def test_sync_restores_previous_caddyfile_when_admin_load_fails() -> None:
             async def __aexit__(self, exc_type, exc, tb) -> None:
                 return None
 
-            async def load_config_force(self, *_args, **_kwargs) -> None:
+            async def load_config(self, *_args, **_kwargs) -> None:
                 raise CaddyServiceError("load failed")
 
         with (

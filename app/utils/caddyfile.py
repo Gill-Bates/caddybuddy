@@ -62,7 +62,8 @@ _CADDY_TOKEN_FORBIDDEN_RE = re.compile(r"[\s{}#]", re.ASCII)
 _SITE_LABEL_FORBIDDEN_RE = re.compile(r"[\r\n{}]", re.ASCII)
 _DIRECTIVE_WRAPPER_TEMPLATE = r"^{directive}(?:\s+|\s*\{{)"
 _DENIED_CUSTOM_DIRECTIVES = frozenset({"import"})
-_NESTED_IMPORT_RE = re.compile(r"(?m)^\s*import(?:\s+|$)")
+# Also matches after "{" so single-line blocks like `handle /x { import foo }` are caught.
+_NESTED_IMPORT_RE = re.compile(r"(?m)(?:^|\{)\s*import(?:\s|$|\})")
 _SECURITY_HEADER_NAMES = frozenset(
     {
         "content-security-policy",
@@ -179,6 +180,18 @@ def _strip_caddy_comment(line: str) -> str:
     return "".join(result).rstrip()
 
 
+_QUOTED_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+def caddy_syntax_text(line: str) -> str:
+    """Return ``line`` without its comment and with quoted strings emptied.
+
+    Braces left in the result are Caddyfile block syntax, not text inside a
+    comment or a quoted token.
+    """
+    return _QUOTED_TOKEN_RE.sub('""', _strip_caddy_comment(line)).strip()
+
+
 def _strip_caddy_comments(raw_value: str) -> str:
     return "\n".join(_strip_caddy_comment(line) for line in raw_value.splitlines())
 
@@ -190,7 +203,7 @@ def _is_closing_brace_line(line: str) -> bool:
 
 def _has_roughly_balanced_braces(raw_value: str) -> bool:
     depth = 0
-    for character in raw_value:
+    for character in "\n".join(caddy_syntax_text(line) for line in raw_value.splitlines()):
         if character == "{":
             depth += 1
         elif character == "}":
@@ -240,7 +253,8 @@ def _split_top_level_directives(directives: str) -> list[str]:
             continue
 
         current_lines.append(line)
-        depth += stripped.count("{") - stripped.count("}")
+        syntax = caddy_syntax_text(stripped)
+        depth += syntax.count("{") - syntax.count("}")
         if depth < 0:
             raise ValueError("Caddy directives contain an unmatched closing brace.")
 
@@ -266,7 +280,6 @@ def _validate_custom_directives(raw_value: str | None) -> list[str]:
         errors.append("Custom directive 'import' is not allowed.")
         return errors
 
-    # Additional top-level directive validation
     for chunk in _split_top_level_directives(normalized):
         header, _body = _split_block_header_and_body(chunk)
         directive = header.split(maxsplit=1)[0].lower() if header else ""
@@ -500,9 +513,7 @@ def build_domain_site_preview(
     return f"{site_label} {{\n{indented}\n}}"
 
 
-# ---------------------------------------------------------------------------
 # Standard snippets and smart-import helpers
-# ---------------------------------------------------------------------------
 
 SNIPPET_SECURITY_HEADERS = """\
 (security_headers) {
@@ -568,15 +579,15 @@ def directives_have_security_header_block(directives: str | None) -> bool:
         if header.split(maxsplit=1)[0].lower() != "header":
             continue
         if body is None and header.startswith("header "):
-            token = header.removeprefix("header ").strip().lstrip("+-?").split(maxsplit=1)[0].lower()
-            if token in _SECURITY_HEADER_NAMES:
+            parts = header.removeprefix("header ").strip().lstrip("+-?").split(maxsplit=1)
+            if parts and parts[0].lower() in _SECURITY_HEADER_NAMES:
                 return True
             continue
         if body is None:
             continue
         for raw_line in body.splitlines():
-            token = raw_line.strip().lstrip("+-?").split(maxsplit=1)[0].lower()
-            if token in _SECURITY_HEADER_NAMES:
+            parts = raw_line.strip().lstrip("+-?").split(maxsplit=1)
+            if parts and parts[0].lower() in _SECURITY_HEADER_NAMES:
                 return True
     return False
 
@@ -612,12 +623,173 @@ def build_generated_site_block(
     return header_line + "\n" + "\n".join(imports) + "\n" + body
 
 
+# Directives that configure certificates, listeners, or logging rather than request
+# handling. A site in maintenance mode keeps them so TLS issuance keeps working.
+_MAINTENANCE_PRESERVED_DIRECTIVES = frozenset({"bind", "log", "tls"})
+# Braces are encoded because Caddy expands {$ENV} and {placeholders} in the backtick token;
+# numeric references decode identically in HTML text and attribute values.
+_MAINTENANCE_RESPONSE_ESCAPES = str.maketrans({
+    "`": "&#96;",
+    "{": "&#123;",
+    "}": "&#125;",
+    "\r": " ",
+    "\n": " ",
+})
+# Starfield behind the maintenance page as (x, y, radius, twinkle seconds; 0 = static)
+# in a 1200x800 viewBox.
+_MAINTENANCE_STARS = (
+    (673, 164, 1, 0), (108, 84, 2.2, 5), (202, 384, 1.2, 0), (1049, 229, 0.8, 0),
+    (186, 454, 1, 0), (153, 256, 0.8, 0), (1138, 444, 0.8, 0), (1168, 136, 0.8, 0),
+    (136, 600, 1.2, 3.5), (111, 236, 0.8, 0), (1150, 146, 1, 0), (868, 157, 1.2, 0),
+    (1179, 325, 1.2, 6.5), (380, 115, 1.2, 5), (394, 391, 0.8, 0), (1131, 739, 0.8, 0),
+    (1165, 71, 1.2, 0), (1026, 706, 1.2, 3.5), (653, 486, 1.2, 3.5), (750, 316, 0.8, 0),
+    (378, 725, 2.2, 0), (177, 598, 1, 0), (1085, 516, 1, 0), (929, 304, 1.2, 0),
+    (251, 534, 1, 0), (347, 785, 1, 0), (321, 510, 1, 0), (90, 694, 0.8, 0),
+    (1152, 596, 2.2, 0), (706, 721, 1, 0), (1027, 603, 2.2, 3.5), (150, 105, 1, 0),
+    (980, 723, 1.6, 0), (134, 758, 1.6, 0), (922, 301, 1.6, 3.5), (720, 33, 1, 0),
+    (737, 182, 1.2, 0), (1021, 70, 0.8, 0), (598, 142, 1.6, 0), (824, 410, 2.2, 3.5),
+    (175, 180, 1, 0), (832, 572, 1, 0),
+)
+
+
+def _maintenance_star(x: int, y: int, radius: float, twinkle: float) -> str:
+    if not twinkle:
+        return f'<circle cx="{x}" cy="{y}" r="{radius}" fill="rgb(235,227,210)" opacity="0.55"/>'
+    return (
+        f'<circle cx="{x}" cy="{y}" r="{radius}" fill="rgb(204,251,241)">'
+        f'<animate attributeName="opacity" values="0.35;1;0.35" dur="{twinkle}s" repeatCount="indefinite"/>'
+        "</circle>"
+    )
+
+
+# Inline styles and SVG SMIL only: <style>, @keyframes or a script would need braces.
+# The scene is fixed dark, so color-scheme dark keeps default link colors readable.
+_MAINTENANCE_PAGE_TEMPLATE = (
+    '<!DOCTYPE html><html lang="en" style="background:rgb(11,24,33)"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    '<meta name="color-scheme" content="dark"><meta name="robots" content="noindex">'
+    "<title>Service unavailable</title></head>"
+    '<body style="margin:0;min-height:100vh;box-sizing:border-box;display:flex;flex-direction:column;'
+    "align-items:center;justify-content:center;gap:1.25rem;padding:2rem 1rem;overflow-x:hidden;"
+    "color:rgb(235,227,210);font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;line-height:1.6;"
+    "background:radial-gradient(circle at 80% 12%, rgba(20,184,166,0.22) 0%, transparent 45%),"
+    "radial-gradient(circle at 12% 85%, rgba(235,227,210,0.08) 0%, transparent 40%),"
+    'linear-gradient(180deg, rgb(11,24,33) 0%, rgb(21,34,46) 55%, rgb(8,17,25) 100%)">'
+    '<svg aria-hidden="true" focusable="false" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" '
+    'style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none">'
+    + "".join(_maintenance_star(*star) for star in _MAINTENANCE_STARS)
+    + "</svg>"
+    '<svg aria-hidden="true" focusable="false" viewBox="-10 -20 240 280" '
+    'style="position:relative;display:block;width:min(210px,48vw);height:auto;overflow:visible;'
+    'filter:drop-shadow(0 24px 40px rgba(0,0,0,0.5))">'
+    '<path d="M-40 270 C 30 230, 50 180, 96 152" fill="none" stroke="rgba(235,227,210,0.35)" '
+    'stroke-width="3" stroke-linecap="round" stroke-dasharray="7 9"/>'
+    "<g>"
+    '<animateTransform attributeName="transform" type="translate" values="0 0;0 -16;0 0" keyTimes="0;0.5;1" '
+    'calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="8s" repeatCount="indefinite"/>'
+    "<g>"
+    '<animateTransform attributeName="transform" type="rotate" values="-4 110 116;4 110 116;-4 110 116" '
+    'keyTimes="0;0.5;1" calcMode="spline" keySplines="0.45 0 0.55 1;0.45 0 0.55 1" dur="11s" '
+    'repeatCount="indefinite"/>'
+    '<rect x="66" y="74" width="88" height="86" rx="20" fill="rgb(214,204,184)" stroke="rgba(8,17,25,0.55)" stroke-width="2"/>'
+    '<g transform="translate(192 70)"><g>'
+    '<animateTransform attributeName="transform" type="rotate" values="-18;14;-18" dur="2.6s" repeatCount="indefinite"/>'
+    '<rect x="-3.5" y="-38" width="7" height="42" rx="3.5" fill="rgb(148,163,184)"/>'
+    '<circle cx="0" cy="-42" r="10" fill="rgb(148,163,184)"/>'
+    '<rect x="-3.5" y="-54" width="7" height="12" fill="rgb(21,34,46)"/></g></g>'
+    '<g fill="none" stroke="rgb(248,244,234)" stroke-width="17" stroke-linecap="round">'
+    '<path d="M64 104 C 40 112, 30 132, 34 152"/><path d="M156 104 C 182 110, 196 92, 192 70"/>'
+    '<path d="M92 158 C 86 190, 78 206, 62 220"/><path d="M130 158 C 140 188, 146 206, 164 216"/></g>'
+    '<rect x="74" y="70" width="72" height="92" rx="26" fill="rgb(248,244,234)" stroke="rgba(8,17,25,0.55)" stroke-width="2"/>'
+    '<rect x="94" y="104" width="32" height="22" rx="6" fill="rgb(15,118,110)"/>'
+    '<circle cx="103" cy="115" r="3.5" fill="rgb(245,158,11)">'
+    '<animate attributeName="opacity" values="1;0.2;1" dur="1.6s" repeatCount="indefinite"/></circle>'
+    '<rect x="110" y="112" width="11" height="6" rx="3" fill="rgb(204,251,241)" opacity="0.8"/>'
+    '<circle cx="110" cy="62" r="46" fill="rgb(248,244,234)" stroke="rgba(8,17,25,0.45)" stroke-width="2"/>'
+    '<circle cx="110" cy="62" r="34" fill="rgb(21,34,46)" stroke="rgb(20,184,166)" stroke-width="2.5"/>'
+    '<path d="M88 44 C 96 36, 112 32, 124 36" fill="none" stroke="rgba(255,255,255,0.55)" '
+    'stroke-width="5" stroke-linecap="round"/>'
+    "</g></g></svg>"
+    '<main style="position:relative;box-sizing:border-box;width:min(40rem,100%);padding:1.75rem 2rem;'
+    "text-align:center;background:rgba(21,34,46,0.78);border:1px solid rgba(235,227,210,0.14);"
+    "border-radius:20px;box-shadow:0 22px 60px rgba(0,0,0,0.45);"
+    'backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)">'
+    '<p style="margin:0 0 0.5rem;color:rgb(94,234,212);font-size:0.78rem;font-weight:600;'
+    'letter-spacing:0.14em;text-transform:uppercase">503 &middot; Maintenance</p>'
+    '<div style="overflow-wrap:anywhere">__BODY__</div></main></body></html>'
+)
+
+
+def render_maintenance_page_html(body_html: str) -> str:
+    """Wrap sanitized maintenance page body HTML in the full page shell.
+
+    ``body_html`` must already be sanitized; this only fills in the template.
+    """
+    return _MAINTENANCE_PAGE_TEMPLATE.replace("__BODY__", body_html)
+
+
+_TLS_DIRECTIVE_RE = re.compile(r"(?m)^\s*tls\b")
+
+
+def tls_snippet_names(caddyfile: str) -> frozenset[str]:
+    """Return the names of snippets in ``caddyfile`` that contain a ``tls`` directive."""
+    names: set[str] = set()
+    for snippet in parse_caddyfile(caddyfile).snippets:
+        header, _newline, body = snippet.partition("\n")
+        match = _SNIPPET_HEADER_RE.match(header.strip())
+        if match is not None and _TLS_DIRECTIVE_RE.search(body):
+            names.add(match.group(1))
+    return frozenset(names)
+
+
+def build_maintenance_site_block(
+    *,
+    name: str,
+    caddy_directives: str | None,
+    body_html: str,
+    import_security_headers: bool,
+    tls_snippets: frozenset[str] = frozenset(),
+) -> str:
+    """Build a site block that answers every request with the maintenance page (HTTP 503).
+
+    Only certificate, listener, and logging directives of the site are kept, plus
+    imports of snippets named in ``tls_snippets`` (e.g. DNS-challenge setup). Other
+    imports may carry request handlers that would bypass the maintenance response,
+    so they are dropped. ``body_html`` must already be sanitized.
+    """
+    lines: list[str] = []
+    normalized_directives = normalize_caddy_directives(caddy_directives or "")
+    if normalized_directives:
+        for chunk in _split_top_level_directives(normalized_directives):
+            header, _body = _split_block_header_and_body(chunk)
+            tokens = header.split() if header else []
+            directive = tokens[0].lower() if tokens else ""
+            if directive in _MAINTENANCE_PRESERVED_DIRECTIVES or (
+                directive == "import" and len(tokens) > 1 and tokens[1] in tls_snippets
+            ):
+                lines.append(chunk)
+
+    response_body = render_maintenance_page_html(body_html).translate(_MAINTENANCE_RESPONSE_ESCAPES)
+    lines.extend((
+        'header Content-Type "text/html; charset=utf-8"',
+        'header Cache-Control "no-store"',
+        f"respond `{response_body}` 503",
+    ))
+    return build_generated_site_block(
+        name=name,
+        upstream=None,
+        caddy_directives="\n".join(lines),
+        ssl_enabled=True,
+        import_security_headers=import_security_headers,
+    )
+
+
 @dataclass(slots=True)
 class ParsedCaddyfile:
     """Result of parsing a Caddyfile into its components."""
     global_block: str
     snippets: list[str]
-    sites: list[tuple[str, str]]  # List of (domain, directives) tuples
+    sites: list[tuple[str, str]]
 
 
 _SNIPPET_HEADER_RE = re.compile(r"^\(([a-zA-Z0-9_-]+)\)\s*\{?\s*$")
@@ -643,20 +815,17 @@ def _is_site_label(header: str) -> bool:
     cleaned = header.strip().rstrip(",")
     if not cleaned:
         return False
-    # Remove any matcher patterns like @name or /path
+    # Matcher (@name) and path (/path) headers are never site labels.
     if cleaned.startswith(("@", "/")):
         return False
-    # Check if it's a Caddy directive keyword
     first_token = cleaned.split()[0].lower().rstrip(",")
     if first_token in _CADDY_DIRECTIVE_KEYWORDS:
         return False
-    # Check for domain-like patterns
     return _SITE_LABEL_PATTERN.match(cleaned) is not None
 
 
 def _extract_domain_from_label(label: str) -> str:
     """Extract clean domain names from a site label."""
-    # Remove http:// or https:// prefixes and ports
     domains = []
     for part in label.split(","):
         part = part.strip()
@@ -664,7 +833,6 @@ def _extract_domain_from_label(label: str) -> str:
             part = part[7:]
         elif part.startswith("https://"):
             part = part[8:]
-        # Remove port if present
         if ":" in part:
             part = part.split(":")[0]
         if part:
@@ -676,7 +844,8 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
     """Parse a Caddyfile into global block, snippets, and site blocks.
 
     Returns a ParsedCaddyfile with:
-    - global_block: The global options block and any top-level directives
+    - global_block: The global options block, top-level directives, snippet blocks,
+      comments and unrecognized blocks
     - snippets: List of named snippet blocks like (name) { ... }
     - sites: List of (domain, directives) tuples for site blocks
     """
@@ -701,16 +870,18 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
             inline_remainder = stripped[header_end + 1:].strip()
 
             block_lines = [line]
-            depth = stripped.count("{") - stripped.count("}")
+            syntax = caddy_syntax_text(stripped)
+            depth = syntax.count("{") - syntax.count("}")
 
-            if depth == 0 and "}" in stripped:
+            if depth == 0 and "}" in syntax:
                 body = inline_remainder.rstrip("}").strip()
             else:
                 i += 1
                 while i < len(lines) and depth > 0:
                     block_line = lines[i]
                     block_lines.append(block_line)
-                    depth += block_line.count("{") - block_line.count("}")
+                    block_syntax = caddy_syntax_text(block_line)
+                    depth += block_syntax.count("{") - block_syntax.count("}")
                     i += 1
                 i -= 1  # Compensate for the loop's unconditional increment below.
 
@@ -775,7 +946,8 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
         if depth == 0 and line.strip() == "{":
             open_idx = idx
             break
-        depth += line.count("{") - line.count("}")
+        line_syntax = caddy_syntax_text(line)
+        depth += line_syntax.count("{") - line_syntax.count("}")
         depth = max(depth, 0)
 
     if open_idx is None:
@@ -787,7 +959,8 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
     depth = 0
     close_idx = len(lines) - 1
     for idx in range(open_idx, len(lines)):
-        depth += lines[idx].count("{") - lines[idx].count("}")
+        line_syntax = caddy_syntax_text(lines[idx])
+        depth += line_syntax.count("{") - line_syntax.count("}")
         if depth == 0:
             close_idx = idx
             break

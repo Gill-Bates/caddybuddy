@@ -302,9 +302,12 @@ class AuthService:
         """Create the default admin when the database has no users yet."""
         if await user_repository.exists_any(session):
             return None
-        password = password.strip()
-        if password in _INSECURE_ADMIN_PASSWORD_VALUES or len(password) < _MIN_ADMIN_PASSWORD_LENGTH:
-            return None
+        if password in _INSECURE_ADMIN_PASSWORD_VALUES:
+            raise WeakPasswordError("Password is too common. Choose a different password.")
+        if len(password) < _MIN_ADMIN_PASSWORD_LENGTH:
+            raise WeakPasswordError(
+                f"Password must be at least {_MIN_ADMIN_PASSWORD_LENGTH} characters long."
+            )
         password_hash = await self.hash_password(password)
         try:
             async with session.begin_nested():

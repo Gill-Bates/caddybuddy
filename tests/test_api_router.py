@@ -19,7 +19,6 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv(
     {
         "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_ADMIN_PASSWORD": "unit-test-password",
     }
 )
 

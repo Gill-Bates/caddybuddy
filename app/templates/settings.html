@@ -38,7 +38,7 @@ ssllabs_retention_values else 0 %}
         <section class="tab-pane fade show active" id="settingsGeneralPanel" role="tabpanel"
             aria-labelledby="settingsGeneralTab" tabindex="0">
             <div class="row g-4">
-                <div class="col-12">
+                <div class="col-12 col-xl-6">
                     <div class="panel-card settings-panel settings-panel--primary" id="caddy-settings">
                         <div class="panel-card__header">
                             <h2 class="h5 mb-0">Global Settings</h2>
@@ -49,7 +49,7 @@ ssllabs_retention_values else 0 %}
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
                                 <div class="row g-3">
-                                    <div class="col-12 col-lg-6">
+                                    <div class="col-12 col-lg-6 col-xl-12">
                                         <label for="caddy_api_url" class="form-label">Caddy Admin URL</label>
                                         <input type="url" class="form-control" id="caddy_api_url" name="caddy_api_url"
                                             value="{{ caddy_api_url }}" placeholder="http://localhost:2019" required
@@ -58,7 +58,7 @@ ssllabs_retention_values else 0 %}
                                         <div class="form-text">Used for health checks, onboarding, and configuration
                                             sync.</div>
                                     </div>
-                                    <div class="col-12 col-lg-6">
+                                    <div class="col-12 col-lg-6 col-xl-12">
                                         <label for="caddyfile_path" class="form-label">Mounted Caddyfile Path</label>
                                         <input type="text" class="form-control" id="caddyfile_path"
                                             name="caddyfile_path" value="{{ caddyfile_path }}"
@@ -79,6 +79,10 @@ ssllabs_retention_values else 0 %}
                                         <div class="form-text">Protects sensitive endpoints against brute force attacks.
                                         </div>
                                     </div>
+                                    <div class="col-12">
+                                        <p class="form-text mb-0" role="status" aria-live="polite" aria-atomic="true"
+                                            data-auto-save-status></p>
+                                    </div>
                                 </div>
                             </form>
                             <div class="mt-3">
@@ -98,15 +102,135 @@ ssllabs_retention_values else 0 %}
                                         Restart onboarding wizard
                                     </button>
                                 </form>
-                                <div class="form-text mt-2">
-                                    Resets the wizard state and reopens the onboarding flow from the beginning.
-                                </div>
                             </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-12 col-xl-6">
+                    <div class="panel-card settings-panel" id="maintenance-page-settings">
+                        <div class="panel-card__header">
+                            <h2 class="h5 mb-0">Maintenance Page</h2>
+                        </div>
+                        <div class="panel-card__body">
+                            <form action="{{ request.app.url_path_for('update_maintenance_page') }}" method="post"
+                                data-loading-submit-form data-maintenance-editor>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <label for="maintenance_page_html" class="form-label"
+                                    id="maintenance-page-label">Page content</label>
+                                <div class="maintenance-editor__toolbar" role="group" aria-label="Text formatting"
+                                    data-maintenance-editor-toolbar hidden>
+                                    <div class="maintenance-editor__group">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="bold" aria-pressed="false" aria-label="Bold"
+                                            title="Bold"><strong aria-hidden="true">B</strong></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="italic" aria-pressed="false" aria-label="Italic"
+                                            title="Italic"><em aria-hidden="true">I</em></button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="underline" aria-pressed="false" aria-label="Underline"
+                                            title="Underline"><u aria-hidden="true">U</u></button>
+                                    </div>
+                                    <div class="maintenance-editor__group">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-block="h1" aria-pressed="false" aria-label="Heading 1"
+                                            title="Heading 1">H1</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-block="h2" aria-pressed="false" aria-label="Heading 2"
+                                            title="Heading 2">H2</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-block="p" aria-pressed="false" aria-label="Paragraph"
+                                            title="Paragraph"><span aria-hidden="true">&para;</span></button>
+                                    </div>
+                                    <div class="maintenance-editor__group">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="insertUnorderedList" aria-pressed="false"
+                                            aria-label="Bulleted list" title="Bulleted list">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+                                                <path d="M9 6h11M9 12h11M9 18h11"></path>
+                                                <circle cx="4" cy="6" r="1" fill="currentColor"></circle>
+                                                <circle cx="4" cy="12" r="1" fill="currentColor"></circle>
+                                                <circle cx="4" cy="18" r="1" fill="currentColor"></circle>
+                                            </svg>
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="insertOrderedList" aria-pressed="false"
+                                            aria-label="Numbered list" title="Numbered list">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+                                                <path d="M10 6h10M10 12h10M10 18h10"></path>
+                                                <path d="M4 4.5h1.2V9M3.6 9h2.2M3.6 14.2c.3-.5.8-.7 1.3-.7.7 0 1.2.4 1.2 1 0 .9-2.5 1.9-2.5 3.5h2.6"></path>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                    <div class="maintenance-editor__group">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-link aria-label="Insert link" title="Insert link">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                                aria-hidden="true" focusable="false">
+                                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                                            </svg>
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary maintenance-editor__tool"
+                                            data-editor-command="removeFormat" aria-label="Clear formatting"
+                                            title="Clear formatting">
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                                aria-hidden="true" focusable="false">
+                                                <path d="M4 7V5h11v2M9.5 5 7 19M5 19h4M15 13l6 6M21 13l-6 6"></path>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="form-control maintenance-editor__content" contenteditable="true"
+                                    role="textbox" aria-multiline="true" aria-labelledby="maintenance-page-label"
+                                    aria-describedby="maintenance-page-help" data-maintenance-editor-content hidden>
+                                </div>
+                                <textarea class="form-control maintenance-editor__source" id="maintenance_page_html"
+                                    name="maintenance_page_html" rows="8" required
+                                    aria-describedby="maintenance-page-help"
+                                    data-maintenance-editor-source>{{ maintenance_page_html }}</textarea>
+                                <div class="form-text" id="maintenance-page-help">
+                                    Shown with HTTP 503 on every site that is stopped on the Sites page. Headings,
+                                    paragraphs, lists, links, and basic text styles are kept; other markup is removed
+                                    when saving.
+                                </div>
+                                <div class="mt-3 d-flex gap-2">
+                                    <button type="submit" class="btn btn-primary" data-loading-submit-button
+                                        data-loading-label="Saving...">Save</button>
+                                    <button type="button" class="btn btn-outline-secondary"
+                                        data-maintenance-preview-button
+                                        aria-controls="maintenancePagePreviewModal">Preview</button>
+                                </div>
+                            </form>
+                            <form action="{{ request.app.url_path_for('preview_maintenance_page') }}" method="post"
+                                target="maintenance-preview-frame" data-maintenance-preview-form hidden>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <input type="hidden" name="maintenance_page_html" data-maintenance-preview-input>
+                            </form>
                         </div>
                     </div>
                 </div>
             </div>
         </section>
+
+        <div class="modal fade" id="maintenancePagePreviewModal" tabindex="-1"
+            aria-labelledby="maintenancePagePreviewModalLabel" aria-hidden="true">
+            <div class="modal-dialog modal-dialog-centered modal-lg">
+                <div class="modal-content">
+                    <div class="modal-header">
+                        <h2 class="modal-title h5" id="maintenancePagePreviewModalLabel">Maintenance page preview</h2>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body p-0">
+                        <iframe name="maintenance-preview-frame" class="maintenance-preview__frame"
+                            title="Maintenance page preview" sandbox></iframe>
+                    </div>
+                </div>
+            </div>
+        </div>
 
         <section class="tab-pane fade" id="settingsSecurityPanel" role="tabpanel" aria-labelledby="settingsSecurityTab"
             tabindex="0">
@@ -155,7 +279,7 @@ ssllabs_retention_values else 0 %}
                                 <div class="mb-3">
                                     <label for="confirm_password" class="form-label">Confirm New Password</label>
                                     <input type="password" class="form-control" id="confirm_password"
-                                        name="confirm_password" required minlength="8" maxlength="4096"
+                                        name="confirm_password" required minlength="{{ password_policy_min_length }}" maxlength="4096"
                                         autocomplete="new-password" data-password-checklist-confirm>
                                 </div>
 
@@ -191,8 +315,11 @@ ssllabs_retention_values else 0 %}
                                 <label for="disable-otp-password" class="form-label">Current Password</label>
                                 <input id="disable-otp-password" name="current_password" type="password"
                                     class="form-control mb-3" autocomplete="current-password" required>
-                                <button type="submit" class="btn btn-outline-danger" data-loading-submit-button
-                                    data-loading-label="Disabling..."><span
+                                <button type="submit" class="btn btn-outline-danger js-confirm"
+                                    data-loading-submit-button data-loading-label="Disabling..."
+                                    data-confirm-title="Disable two-factor authentication"
+                                    data-confirm="Disable two-factor authentication? Sign-in will only need your password."
+                                    data-confirm-accept="Disable" data-confirm-btn-class="btn-danger"><span
                                         class="spinner-border spinner-border-sm me-2 d-none" role="status"
                                         data-loading-submit-spinner></span><span data-loading-submit-label>Disable
                                         two-factor authentication</span></button>
@@ -240,9 +367,9 @@ ssllabs_retention_values else 0 %}
                         </svg>
                         Passkeys
                     </h2>
-                    <span class="badge cb-pill text-bg-secondary"
-                        aria-label="{{ passkeys | length }} of {{ passkey_limit }} passkeys registered">{{ passkeys |
-                        length }} / {{ passkey_limit }}</span>
+                    <span class="badge cb-pill text-bg-secondary"><span aria-hidden="true">{{ passkeys |
+                        length }} / {{ passkey_limit }}</span><span class="visually-hidden">{{ passkeys | length }} of
+                        {{ passkey_limit }} passkeys registered</span></span>
                 </div>
                 <div class="panel-card__body">
                     <p class="text-body-secondary small">
@@ -297,17 +424,27 @@ ssllabs_retention_values else 0 %}
                                         action="{{ request.app.url_path_for('delete_passkey', passkey_id=passkey.id) }}"
                                         method="post" class="passkey-list__remove-form" data-loading-submit-form>
                                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                                        <label for="delete-passkey-password-{{ passkey.id }}"
-                                            class="visually-hidden">Current password</label>
-                                        <input type="password" class="form-control form-control-sm"
-                                            id="delete-passkey-password-{{ passkey.id }}" name="current_password"
-                                            placeholder="Current password" required autocomplete="current-password">
-                                        <button type="submit" class="btn btn-sm btn-outline-danger js-confirm"
+                                        <input type="hidden" name="current_password">
+                                        <button type="submit"
+                                            class="btn btn-sm btn-outline-danger btn--icon-only js-confirm"
+                                            data-loading-submit-button data-loading-label="Removing..."
                                             data-confirm-title="Remove passkey"
                                             data-confirm="Remove &quot;{{ passkey.device_name or 'Unnamed passkey' }}&quot;? You can no longer sign in with this device."
                                             data-confirm-accept="Remove passkey" data-confirm-btn-class="btn-danger"
-                                            aria-label="Remove passkey {{ passkey.device_name or 'Unnamed passkey' }}">
-                                            Remove
+                                            data-confirm-input-target="current_password"
+                                            data-confirm-input-label="Current password"
+                                            aria-label="Remove passkey {{ passkey.device_name or 'Unnamed passkey' }}"
+                                            title="Remove passkey {{ passkey.device_name or 'Unnamed passkey' }}">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none"
+                                                stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                                stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                                <path d="M3 6h18"></path>
+                                                <path d="M8 6V4h8v2"></path>
+                                                <path d="M19 6l-1 14H6L5 6"></path>
+                                                <path d="M10 11v6"></path>
+                                                <path d="M14 11v6"></path>
+                                            </svg>
+                                            <span class="visually-hidden">Remove passkey</span>
                                         </button>
                                     </form>
                                 </li>
@@ -385,7 +522,7 @@ ssllabs_retention_values else 0 %}
                 </div>
                 <div class="panel-card__body">
                     <form action="{{ request.app.url_path_for('update_ssllabs_settings') }}" method="post"
-                        data-loading-submit-form data-auto-save-form class="mb-3" data-require-csrf>
+                        data-loading-submit-form data-auto-save-form class="mb-3" data-require-csrf data-ssllabs-email-form>
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <label for="ssllabs_email" class="form-label">Configured Email</label>
                         <input type="email" class="form-control" id="ssllabs_email" name="ssllabs_email"
@@ -398,6 +535,8 @@ ssllabs_retention_values else 0 %}
                         {% if ssllabs_masked_email %}
                         <div class="form-text">Current stored address: {{ ssllabs_masked_email }}</div>
                         {% endif %}
+                        <p class="form-text mb-0" role="status" aria-live="polite" aria-atomic="true"
+                            data-auto-save-status></p>
                     </form>
 
                     <div class="ssllabs-status-panel">
@@ -416,12 +555,12 @@ ssllabs_retention_values else 0 %}
                             </span>
                             {% endif %}
                         </div>
-
+                        <p class="form-text mb-0" id="ssllabs-status-hint"></p>
                     </div>
 
-                    {% if ssllabs_email %}
                     <form action="{{ request.app.url_path_for('register_ssllabs_email') }}" method="post"
-                        data-loading-submit-form class="mt-3" data-require-csrf data-ssllabs-email-form>
+                        data-loading-submit-form class="mt-3{% if not ssllabs_email %} d-none{% endif %}"
+                        data-require-csrf>
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <button type="submit"
                             class="btn btn-outline-primary js-confirm{% if ssllabs_is_registered == true %} d-none{% endif %}"
@@ -433,7 +572,6 @@ ssllabs_retention_values else 0 %}
                             Register with SSL Labs
                         </button>
                     </form>
-                    {% endif %}
 
                 </div>
             </div>
@@ -462,7 +600,8 @@ ssllabs_retention_values else 0 %}
                                     max="{{ ssllabs_retention_values | length - 1 }}" step="1"
                                     value="{{ current_retention_index }}" data-retention-slider
                                     data-active-index="{{ current_retention_index }}"
-                                    aria-describedby="ssllabs-retention-help">
+                                    aria-describedby="ssllabs-retention-help"
+                                    aria-valuetext="{% if ssllabs_retention_days == 0 %}Unlimited{% else %}{{ ssllabs_retention_days }} days{% endif %}">
                                 <div class="ssllabs-retention-ticks" aria-hidden="true">
                                     {% for days in ssllabs_retention_values %}
                                     <span class="ssllabs-retention-tick"></span>
@@ -494,4 +633,5 @@ ssllabs_retention_values else 0 %}
 {% block scripts %}
 <script src="{{ request.app.url_path_for('static', path='js/settings-retention.js') }}"></script>
 <script src="{{ request.app.url_path_for('static', path='js/passkeys.js') }}"></script>
+<script src="{{ request.app.url_path_for('static', path='js/maintenance-editor.js') }}"></script>
 {% endblock %}

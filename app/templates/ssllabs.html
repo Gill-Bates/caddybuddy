@@ -79,7 +79,7 @@
                             <option value="failed">Failed/Error</option>
                         </select>
                     </div>
-                    <div class="ssllabs-filterbar__quick-filters" aria-label="Quick filters">
+                    <div class="ssllabs-filterbar__quick-filters" role="group" aria-label="Quick filters">
                         <button type="button" class="ssllabs-quick-filter is-active" data-ssllabs-filter-preset="all">
                             All <span data-ssllabs-preset-count="all">{{ counts.visible_cards }}</span>
                         </button>
@@ -94,6 +94,8 @@
                         Clear
                     </button>
                 </div>
+                <p class="ssllabs-endpoint-key" id="ssllabs-endpoint-key">Each chip shows an endpoint address and its grade.
+                    <span aria-hidden="true">&#10003;</span> means the endpoint matches the overall grade.</p>
                 <div class="ssllabs-scrollbox">
                     <div class="table-responsive ssllabs-table-wrap">
                         <table class="table table--management align-middle mb-0 ssllabs-table">
@@ -133,17 +135,19 @@
                                 <tr data-ssllabs-site-row data-ssllabs-site-group="{{ site_row.site.id }}" {% if loop.last and not site_loop.last %}data-ssllabs-site-group-end{% endif %}>
                                     {% if loop.first %}
                                     <td data-label="Site" rowspan="{{ site_row.domains | length }}" class="ssllabs-site-cell" data-ssllabs-site-cell="{{ site_row.site.id }}">
-                                        <div class="site-row-title" aria-label="{{ site_row.site.site_name }} - {% if site_row.site.enabled %}Enabled{% else %}Disabled{% endif %}">
+                                        <div class="site-row-title">
                                             <span
                                                 class="status-dot site-status-dot {% if site_row.site.enabled %}status-dot--online{% else %}status-dot--offline{% endif %}"
                                                 aria-hidden="true"></span>
                                             <div class="fw-semibold">{{ site_row.site.site_name }}</div>
+                                            <span class="visually-hidden">{% if site_row.site.enabled %}Enabled{% else %}Disabled{% endif %}</span>
                                         </div>
                                     </td>
                                     {% endif %}
                                     <td data-label="Domain / Result">
+                                        {% if not loop.first %}<p class="ssllabs-mobile-site">{{ site_row.site.site_name }}</p>{% endif %}
                                         <div class="ssllabs-domain-card" data-ssllabs-filter-card
-                                            aria-label="SSL Labs results for {{ row.target.host }}"
+                                            role="group" aria-label="SSL Labs results for {{ row.target.host }}"
                                             data-ssllabs-grade="{{ row.filter_grade }}"
                                             data-ssllabs-search="{{ (site_row.site.site_name ~ ' ' ~ site_row.site.domain ~ ' ' ~ row.target.host) | lower }}">
                                             <div class="ssllabs-domain-card__main">
@@ -160,12 +164,13 @@
                                                 {% if row.endpoints %}
                                                 <div class="ssllabs-result__endpoints">
                                                     {% for ep in row.endpoints %}
-                                                    <span class="ssllabs-endpoint-chip" title="{{ ep.ip }}">
+                                                    <span class="ssllabs-endpoint-chip">
                                                         <span class="ssllabs-endpoint-chip__label">{{ ep.ip_version }}</span>
+                                                        <span class="ssllabs-endpoint-chip__ip">{{ ep.ip }}</span>
                                                         {% if endpoint_display.has_difference or not row.scan or not row.scan.grade %}
                                                         <span class="badge {{ ep.badge_class }} ssllabs-endpoint-chip__grade">{{ ep.grade or 'N/A' }}</span>
                                                         {% else %}
-                                                        <span class="ssllabs-endpoint-chip__check" aria-label="Matches overall grade">&#10003;</span>
+                                                        <span class="ssllabs-endpoint-chip__check" role="img" aria-label="Matches overall grade">&#10003;</span>
                                                         {% endif %}
                                                     </span>
                                                     {% endfor %}
@@ -244,7 +249,8 @@
                                                             data-loading-submit-form>
                                                             <input type="hidden" name="csrf_token"
                                                                 value="{{ csrf_token }}">
-                                                            <button type="submit" name="mode" value="fresh"
+                                                            <input type="hidden" name="mode" value="fresh">
+                                                            <button type="submit"
                                                                 class="btn btn-sm btn-outline-secondary btn--icon-only ssllabs-scan-action js-confirm"
                                                                 data-loading-submit-button
                                                                 data-loading-label="Starting..."

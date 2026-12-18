@@ -155,6 +155,10 @@
                     button.setAttribute("aria-disabled", isUnlocked ? "false" : "true");
                 }
 
+                const counter = wizard.querySelector("[data-wizard-counter]");
+                if (counter instanceof HTMLElement) {
+                    counter.textContent = "Step " + currentStep + " of " + detectedMaxStep;
+                }
                 for (const step of stepPanels) {
                     if (!(step instanceof HTMLElement)) {
                         continue;
@@ -203,14 +207,14 @@
             };
 
             viewport.addEventListener("pointerdown", (event) => {
-                if (event.pointerType === "mouse") {
+                const interactive = event.target instanceof Element && event.target.closest("input, textarea, select, button, a, label");
+                if (event.pointerType === "mouse" || interactive) {
                     return;
                 }
                 activePointerId = event.pointerId;
                 trackingTouch = true;
                 startX = event.clientX;
                 startY = event.clientY;
-                viewport.setPointerCapture(event.pointerId);
             });
 
             viewport.addEventListener("pointerup", (event) => {

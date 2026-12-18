@@ -9,7 +9,7 @@ Static assets served directly by the app: first-party CSS/JS/images plus vendore
 ## Subdirectories
 | Directory | Purpose |
 |-----------|---------|
-| `css/` | First-party stylesheets. |
+| `css/` | First-party stylesheets (`app.css`, `ui-lint-motion-reset.css`). |
 | `js/` | First-party JavaScript (dashboard interactivity, forms, etc.). |
 | `img/` | Images/icons/logos (e.g. `caddybuddy_1c.svg` used in README). |
 | `vendor/` | Third-party/bundled JS, checked in rather than fetched from a CDN: `bootstrap/`, `chartjs/`, `codemirror/`, `confetti/`. |
@@ -17,9 +17,8 @@ Static assets served directly by the app: first-party CSS/JS/images plus vendore
 ## For AI Agents
 
 ### Working In This Directory
-- `vendor/codemirror/` is a **build artifact**: it's produced by `tools/codemirror/` (`npm run build` there runs esbuild and writes `caddybuddy-codemirror.js` here). Do not hand-edit it — change the source in `tools/codemirror/` and rebuild instead.
+- `vendor/codemirror/` is a **build artifact**: it's produced by `tools/codemirror/` (`npm run build` there runs esbuild and writes `caddybuddy-codemirror.js` here). Do not hand-edit it — change the source in `tools/codemirror/` and in `js/caddy-editor.js` and `js/caddy-editor-braces.js` (not loaded directly: they import bare `@codemirror/*` specifiers and are bundled through `tools/codemirror/caddybuddy-codemirror.mjs`) and rebuild instead.
 - `bootstrap/`, `chartjs/`, and `confetti/` under `vendor/` are checked-in third-party libraries; treat them as read-only unless deliberately upgrading a vendored version.
-- `app/dependencies/web.py` exposes `asset_integrity()` for SRI generation. When renaming, moving, or integrity-protecting assets, verify template references and cache invalidation together.
 
 ### Testing Requirements
 - Use focused `../../tests/test_ui_*.py` checks for source-contract assertions and `../../tools/ui-lint/` for live browser, accessibility, and visual behavior.
@@ -27,7 +26,7 @@ Static assets served directly by the app: first-party CSS/JS/images plus vendore
 ## Dependencies
 
 ### Internal
-- Referenced from `app/templates/*` via `asset_integrity()`/static URL helpers.
+- Referenced from `app/templates/*` via `url_path_for('static', ...)`.
 
 ### External
 - `tools/codemirror/` (build source for the CodeMirror bundle).

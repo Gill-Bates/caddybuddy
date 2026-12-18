@@ -1,5 +1,5 @@
 {% if flashes %}
-<div class="toast-container app-toast-stack position-fixed bottom-0 end-0 p-3" aria-live="polite" aria-atomic="true">
+<div class="toast-container app-toast-stack position-fixed bottom-0 end-0 p-3">
     {% for flash in flashes %}
     {% set is_alert_flash = flash.category in ['danger', 'warning'] %}
     <div class="toast toast-slide align-items-center text-bg-{{ flash.category }} border-0"

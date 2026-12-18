@@ -88,22 +88,6 @@ class UIOnboardingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertEqual(response.headers["location"], "/")
 
-    def test_completed_onboarding_redirects_even_when_runtime_still_needs_onboarding(self) -> None:
-        app = self._build_app()
-        current_user = SimpleNamespace(username="admin", role="admin")
-        with (
-            patch("app.routers.ui.onboarding.require_admin", new=AsyncMock(return_value=current_user)),
-            patch(
-                "app.routers.ui.onboarding.get_onboarding_state",
-                new=AsyncMock(return_value=SimpleNamespace(status="completed")),
-            ),
-            TestClient(app) as client,
-        ):
-            response = client.get("/onboarding", follow_redirects=False)
-
-        self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.headers["location"], "/")
-
     def test_onboarding_page_renders_without_sidebar(self) -> None:
         """Linting rule: onboarding wizard must render in full-width shell without navigation sidebar."""
         app = self._build_app()

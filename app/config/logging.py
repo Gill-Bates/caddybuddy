@@ -30,7 +30,8 @@ _SENSITIVE_QUERY_PARAM_PATTERN = re.compile(
 _NOISY_DEBUG_LOGGERS = (
     "aiosqlite",
     "httpcore",
-    "httpx",
+    "httpcore2",
+    "httpx2",
     "multipart",
     "python_multipart",
 )
@@ -67,6 +68,9 @@ class _TimestampPrefixMixin:
         if getattr(self, "use_colors", False):
             return f"{_DARK_GRAY}{timestamp}{_RESET}"
         return timestamp
+
+    def formatException(self, ei) -> str:
+        return _redact_sensitive_query_params(super().formatException(ei))
 
     def formatMessage(self, record: logging.LogRecord) -> str:
         record_copy = copy(record)
