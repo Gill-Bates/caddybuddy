@@ -19,7 +19,7 @@ dependencies = [
     "bcrypt==5.1.0",
     "cryptography==51.0.1",
     "fastapi==0.168.3",
-    "gillbates-caddy-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy-client-v0.1.0#subdirectory=packages/caddy-client",
+    "gillbates-caddy2-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy2-client-v0.1.0#subdirectory=packages/caddy2-client",
     "gillbates-sqlite-toolkit @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-sqlite-toolkit-v0.1.0#subdirectory=packages/sqlite-toolkit",
     "httpx2==2.18.1",
     "itsdangerous==2.2.0",

@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.database.session import SessionFactory, _initialize_schema
+from app.database.queries import insert_row
+from app.database.session import DbSession, SessionFactory, _initialize_schema
+from app.models.base import Model
 
 
 def create_test_session_factory(database_path: Path) -> SessionFactory:
@@ -21,3 +23,9 @@ def create_test_session_factory(database_path: Path) -> SessionFactory:
     finally:
         connection.close()
     return factory
+
+
+async def add_rows(session: DbSession, *items: Model) -> None:
+    """Insert model instances in the session's current transaction."""
+    for item in items:
+        await session.write(insert_row, item)

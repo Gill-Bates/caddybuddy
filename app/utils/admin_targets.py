@@ -7,12 +7,12 @@
 """Host names CaddyBuddy accepts as Caddy Admin API targets.
 
 The settings validator and the admin client must agree on this set, so both read it here.
-The address rules themselves live in `gillbates_caddy_client`.
+The address rules themselves live in `gillbates_caddy2_client`.
 """
 
 from __future__ import annotations
 
-from gillbates_caddy_client import validate_admin_host as _validate_admin_host
+from gillbates_caddy2_client import validate_admin_host as _validate_admin_host
 
 ALLOWED_ADMIN_HOSTS = frozenset({"localhost", "host.docker.internal", "caddy"})
 

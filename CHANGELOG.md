@@ -1,5 +1,7 @@
 ## [1.6.3] - 202x-xx-xx
 
+- `Changed` `DATABASE_URL` must now start with `sqlite:///` (the default is `sqlite:///data/caddybuddy.db`). The former `sqlite+aiosqlite:///` form is rejected at startup, so change it if you set the variable yourself. Existing database files are used unchanged.
+
 
 <details markdown="1">
 <summary>Previous versions...</summary>

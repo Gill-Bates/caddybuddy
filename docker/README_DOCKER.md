@@ -30,6 +30,6 @@ The web interface is then available at `http://127.0.0.1:8000`. Create the admin
 
 CaddyBuddy is released under the [Mozilla Public License 2.0](https://github.com/Gill-Bates/caddybuddy/blob/main/LICENSE).
 
-The image also contains the proprietary `gillbates-caddy-client` library as a compiled module. It is licensed under the Gill-Bates Proprietary Non-Commercial Software License: personal, non-commercial use as part of this image is allowed, any commercial use needs prior written permission. Its license text ships inside the image, in the `*.dist-info/licenses` directory of the package.
+The image also contains the proprietary `gillbates-caddy2-client` library as a compiled module. It is licensed under the Gill-Bates Proprietary Non-Commercial Software License: personal, non-commercial use as part of this image is allowed, any commercial use needs prior written permission. Its license text ships inside the image, in the `*.dist-info/licenses` directory of the package.
 
 [![Buy Me A Beer](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20beer&emoji=%F0%9F%8D%BA&slug=tnsteinerx&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://www.buymeacoffee.com/tnsteinerx)

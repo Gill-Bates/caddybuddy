@@ -4,7 +4,7 @@
 # schemas
 
 ## Purpose
-Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/routers/caddy_api.py`). Kept separate from `app/models/` (SQLAlchemy ORM entities) so wire format can evolve independently of storage schema.
+Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/routers/caddy_api.py`). Kept separate from `app/models/` (dataclass row models) so wire format can evolve independently of storage schema.
 
 ## Key Files
 | File | Description |

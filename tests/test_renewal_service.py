@@ -252,7 +252,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lock_mock.call_args.args[1], "shared-cert.example.com")
 
     async def test_build_plan_limits_wait_domains_and_uses_artifact_scope(self) -> None:
-        site = Site(domain="primary.example.com, secondary.example.com", enabled=True)
+        site = Site(site_name="site", domain="primary.example.com, secondary.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -270,7 +270,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.wait_domains, ("primary.example.com", "secondary.example.com"))
 
     async def test_build_plan_uses_restart_repair_for_incomplete_local_artifacts(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -289,7 +289,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.wait_domains, ("mail.example.com",))
 
     async def test_build_plan_fetches_certificate_info_when_missing(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -310,7 +310,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.scope_name, "mail.example.com")
 
     async def test_build_plan_downgrades_forced_purge_to_api_reload_without_control_mode(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -332,7 +332,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.wait_domains, ("mail.example.com",))
 
     async def test_build_plan_keeps_artifact_purge_with_control_mode(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -421,7 +421,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         supervisor.restart.assert_not_awaited()
 
     async def test_execute_api_reload_renewal_uses_admin_api_without_filesystem(self) -> None:
-        site = Site(domain="grafana.example.com", enabled=True)
+        site = Site(site_name="site", domain="grafana.example.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="api_reload",
             reason="control_mode_disabled",

@@ -6,23 +6,34 @@
 
 from __future__ import annotations
 
-import json
+import sqlite3
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
-
-from sqlalchemy import text
+from unittest.mock import patch
 
 import app.database.session as session_module
+from app.database.queries import fetch_value
+from app.database.schema import TABLE_DDL
 
 
 class _SessionModuleStateMixin:
     def tearDown(self) -> None:
-        session_module._engine = None
         session_module._session_factory = None
+
+
+def _connection_with(*statements: str) -> sqlite3.Connection:
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    for statement in statements:
+        connection.execute(statement)
+    return connection
+
+
+def _tables(connection: sqlite3.Connection) -> set[str]:
+    return session_module._read_table_names(connection)
 
 
 class DatabaseSessionLazyInitTests(_SessionModuleStateMixin, unittest.TestCase):
@@ -40,157 +51,85 @@ class DatabaseSessionLazyInitTests(_SessionModuleStateMixin, unittest.TestCase):
             thread.start()
         for thread in threads:
             thread.join(timeout=2)
-
-        alive_threads = [thread for thread in threads if thread.is_alive()]
-        if alive_threads:
+        if any(thread.is_alive() for thread in threads):
             raise AssertionError("worker thread did not finish within timeout")
-
         if errors:
             raise AssertionError("worker thread failed") from errors[0]
 
-    def test_get_engine_creates_single_instance_under_contention(self) -> None:
-        barrier = threading.Barrier(4)
-        created_engines: list[object] = []
-        returned_engines: list[object] = []
-
-        def fake_create_engine() -> object:
-            engine = object()
-            created_engines.append(engine)
-            return engine
-
-        def worker() -> None:
-            barrier.wait()
-            returned_engines.append(session_module.get_engine())
-
-        with patch.object(session_module, "_create_engine", side_effect=fake_create_engine):
-            self._run_workers(4, worker)
-
-        self.assertEqual(len(created_engines), 1)
-        self.assertEqual(len({id(engine) for engine in returned_engines}), 1)
-
     def test_get_session_factory_creates_single_instance_under_contention(self) -> None:
         barrier = threading.Barrier(4)
-        sentinel_engine = object()
-        created_factories: list[object] = []
-        returned_factories: list[object] = []
+        created: list[object] = []
+        returned: list[object] = []
 
-        def fake_async_sessionmaker(**kwargs) -> object:
-            self.assertIs(kwargs["bind"], sentinel_engine)
-            factory = object()
-            created_factories.append(factory)
-            return factory
+        def fake_resolve(_settings) -> None:
+            factory_path = None
+            created.append(factory_path)
+            return factory_path
 
         def worker() -> None:
             barrier.wait()
-            returned_factories.append(session_module.get_session_factory())
+            returned.append(session_module.get_session_factory())
 
         with (
-            patch.object(session_module, "get_engine", return_value=sentinel_engine),
-            patch.object(session_module, "async_sessionmaker", side_effect=fake_async_sessionmaker),
+            patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+            patch.object(session_module, "_resolve_database_path", side_effect=fake_resolve),
         ):
             self._run_workers(4, worker)
 
-        self.assertEqual(len(created_factories), 1)
-        self.assertEqual(len({id(factory) for factory in returned_factories}), 1)
+        self.assertEqual(len(created), 1)
+        self.assertEqual(len({id(factory) for factory in returned}), 1)
 
-    def test_create_engine_omits_sqlite_connect_args_for_non_sqlite_urls(self) -> None:
-        settings = SimpleNamespace(
-            database_url="postgresql+asyncpg://user:password@localhost/dbname",
-            base_dir=Path("/opt/caddybuddy"),
-            data_dir=Path("/opt/caddybuddy/data"),
-        )
-        fake_engine = SimpleNamespace(url=session_module.make_url(settings.database_url), sync_engine=object())
+    def test_resolve_database_path_keeps_database_inside_data_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(
+                database_url="sqlite:///data/caddybuddy.db", base_dir=root, data_dir=root / "data"
+            )
+            resolved = session_module._resolve_database_path(settings)
+        self.assertEqual(resolved, (root / "data" / "caddybuddy.db").resolve())
 
-        with (
-            patch.object(session_module, "get_settings", return_value=settings),
-            patch.object(session_module, "create_async_engine", return_value=fake_engine) as create_async_engine,
-            patch.object(session_module.event, "listen") as listen,
-        ):
-            engine = session_module._create_engine()
+    def test_resolve_database_path_rejects_database_outside_data_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            settings = SimpleNamespace(database_url="sqlite:///other/x.db", base_dir=root, data_dir=root / "data")
+            with self.assertRaisesRegex(RuntimeError, "must be inside data directory"):
+                session_module._resolve_database_path(settings)
 
-        self.assertIs(engine, fake_engine)
-        self.assertTrue(create_async_engine.call_args.kwargs["pool_pre_ping"])
-        self.assertNotIn("poolclass", create_async_engine.call_args.kwargs)
-        self.assertNotIn("connect_args", create_async_engine.call_args.kwargs)
-        listen.assert_not_called()
+    def test_resolve_database_path_rejects_other_url_schemes(self) -> None:
+        settings = SimpleNamespace(database_url="postgresql://localhost/db", base_dir=Path("/x"), data_dir=Path("/x"))
+        with self.assertRaisesRegex(RuntimeError, "sqlite:///"):
+            session_module._resolve_database_path(settings)
 
-    def test_create_engine_uses_static_pool_for_sqlite_memory(self) -> None:
-        settings = SimpleNamespace(
-            database_url="sqlite+aiosqlite:///:memory:",
-            base_dir=Path("/opt/caddybuddy"),
-            data_dir=Path("/opt/caddybuddy/data"),
-        )
-        fake_engine = SimpleNamespace(url=session_module.make_url(settings.database_url), sync_engine=object())
-
-        with (
-            patch.object(session_module, "get_settings", return_value=settings),
-            patch.object(session_module, "create_async_engine", return_value=fake_engine) as create_async_engine,
-            patch.object(session_module.event, "listen") as listen,
-        ):
-            engine = session_module._create_engine()
-
-        self.assertIs(engine, fake_engine)
-        self.assertEqual(create_async_engine.call_args.kwargs["poolclass"], session_module.StaticPool)
-        self.assertEqual(create_async_engine.call_args.kwargs["connect_args"], {"check_same_thread": False})
-        listen.assert_called_once()
-
-    def test_resolve_database_url_keeps_sqlite_database_inside_data_directory(self) -> None:
-        settings = SimpleNamespace(
-            database_url="sqlite+aiosqlite:///data/caddybuddy.db",
-            base_dir=Path("/opt/caddybuddy"),
-            data_dir=Path("/opt/caddybuddy/data"),
-        )
-
-        resolved = session_module._resolve_database_url(settings)
-
-        self.assertEqual(resolved.database, "/opt/caddybuddy/data/caddybuddy.db")
-
-    def test_resolve_database_url_rejects_sqlite_database_outside_data_directory(self) -> None:
-        settings = SimpleNamespace(
-            database_url="sqlite+aiosqlite:////tmp/app.db",
-            base_dir=Path("/opt/caddybuddy"),
-            data_dir=Path("/opt/caddybuddy/data"),
-        )
-
-        with self.assertRaisesRegex(RuntimeError, "SQLite database path must be inside data directory"):
-            session_module._resolve_database_url(settings)
+    def test_resolve_database_path_treats_empty_path_as_memory(self) -> None:
+        settings = SimpleNamespace(database_url="sqlite:///:memory:", base_dir=Path("/x"), data_dir=Path("/x"))
+        self.assertIsNone(session_module._resolve_database_path(settings))
 
 
 class DatabaseSessionInitTests(_SessionModuleStateMixin, unittest.IsolatedAsyncioTestCase):
-    async def test_init_database_keeps_memory_sqlite_schema_available_across_sessions(self) -> None:
-        settings = SimpleNamespace(
-            database_url="sqlite+aiosqlite:///:memory:",
-            base_dir=Path("/tmp"),
-            data_dir=Path("/tmp"),
-        )
-
-        with patch.object(session_module, "get_settings", return_value=settings):
+    async def test_init_database_keeps_memory_schema_available_across_sessions(self) -> None:
+        with (
+            patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+            patch.object(session_module, "_resolve_database_path", return_value=None),
+        ):
             await session_module.init_database()
             async with session_module.get_session_factory()() as session:
-                result = await session.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))
-                tables = {row[0] for row in result}
-
-        self.assertIn("users", tables)
-        self.assertIn("caddy_sites", tables)
-        await session_module.dispose_engine()
+                tables = await session.read(_tables)
+            async with session_module.get_session_factory()() as session:
+                count = await session.read(fetch_value, "SELECT count(*) FROM users")
+        self.assertEqual(tables, set(TABLE_DDL))
+        self.assertEqual(count, 0)
 
     async def test_init_database_uses_process_lock_for_file_sqlite(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "caddybuddy.db"
             execution_order: list[str] = []
-
             with (
                 patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
-                patch.object(session_module, "_resolve_sqlite_database_path", return_value=database_path),
+                patch.object(session_module, "_resolve_database_path", return_value=database_path),
                 patch.object(
                     session_module,
-                    "_ensure_sqlite_wal_mode",
-                    side_effect=lambda: execution_order.append("wal"),
-                ),
-                patch.object(
-                    session_module,
-                    "_execute_database_init",
-                    side_effect=lambda *a, **k: execution_order.append("init"),
+                    "_initialize_database",
+                    side_effect=lambda _path: execution_order.append("init"),
                 ),
                 patch.object(
                     session_module,
@@ -204,482 +143,224 @@ class DatabaseSessionInitTests(_SessionModuleStateMixin, unittest.IsolatedAsynci
                 ),
             ):
                 await session_module.init_database()
-
             self.assertTrue(session_module._sqlite_init_lock_path(database_path).exists())
-            self.assertEqual(execution_order, ["acquire", "wal", "init", "release"])
+        self.assertEqual(execution_order, ["acquire", "init", "release"])
 
-    async def test_ensure_sqlite_wal_mode_fails_when_journal_mode_is_not_wal(self) -> None:
-        class FakeResult:
-            @staticmethod
-            def scalar_one_or_none() -> str | None:
-                return "delete"
+    async def test_init_database_creates_wal_database_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "caddybuddy.db"
+            with (
+                patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+                patch.object(session_module, "_resolve_database_path", return_value=database_path),
+            ):
+                await session_module.init_database()
+                await session_module.init_database()
+                async with session_module.get_session_factory()() as session:
+                    mode = await session.read(fetch_value, "PRAGMA journal_mode")
+                    foreign_keys = await session.read(fetch_value, "PRAGMA foreign_keys")
+                    tables = await session.read(_tables)
+                await session_module.dispose_database()
+        self.assertEqual(mode, "wal")
+        self.assertEqual(foreign_keys, 1)
+        self.assertEqual(tables, set(TABLE_DDL))
 
-        class FakeConnection:
-            def __init__(self) -> None:
-                self.statements: list[str] = []
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def exec_driver_sql(self, statement: str):
-                self.statements.append(statement)
-                return FakeResult()
-
-        class FakeEngine:
-            def connect(self):
-                return FakeConnection()
-
+    async def test_session_discards_uncommitted_writes_on_close(self) -> None:
         with (
-            patch.object(session_module, "get_engine", return_value=FakeEngine()),
-            self.assertRaisesRegex(RuntimeError, "journal_mode='delete'"),
+            patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+            patch.object(session_module, "_resolve_database_path", return_value=None),
         ):
-            await session_module._ensure_sqlite_wal_mode()
+            await session_module.init_database()
+            insert = "INSERT INTO caddybuddy_state (key, value, updated_at) VALUES ('k', 'v', '2026-01-01T00:00:00+00:00')"
+            async with session_module.get_session_factory()() as session:
+                await session.write(lambda connection: connection.execute(insert))
+                self.assertTrue(session.is_active)
+            async with session_module.get_session_factory()() as session:
+                count = await session.read(fetch_value, "SELECT count(*) FROM caddybuddy_state")
+        self.assertEqual(count, 0)
 
-    async def test_dispose_engine_closes_engine_and_resets_lazy_state(self) -> None:
-        fake_engine = AsyncMock()
-        fake_factory = object()
-        session_module._engine = fake_engine
-        session_module._session_factory = fake_factory
+    async def test_savepoint_rolls_back_only_the_failed_block(self) -> None:
+        with (
+            patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+            patch.object(session_module, "_resolve_database_path", return_value=None),
+        ):
+            await session_module.init_database()
+            insert = "INSERT INTO caddybuddy_state (key, value, updated_at) VALUES ('{}', 'v', '2026-01-01T00:00:00+00:00')"
+            async with session_module.get_session_factory()() as session:
+                await session.write(lambda connection: connection.execute(insert.format("kept")))
+                with self.assertRaises(RuntimeError):
+                    async with session.savepoint():
+                        await session.write(lambda connection: connection.execute(insert.format("dropped")))
+                        raise RuntimeError("boom")
+                await session.commit()
+                keys = await session.read(
+                    lambda connection: [row[0] for row in connection.execute("SELECT key FROM caddybuddy_state")]
+                )
+        self.assertEqual(keys, ["kept"])
 
-        await session_module.dispose_engine()
+    async def test_dispose_database_resets_lazy_state(self) -> None:
+        with (
+            patch.object(session_module, "get_settings", return_value=SimpleNamespace()),
+            patch.object(session_module, "_resolve_database_path", return_value=None),
+        ):
+            first = session_module.get_session_factory()
+            await session_module.dispose_database()
+            self.assertIsNone(session_module._session_factory)
+            self.assertIsNot(session_module.get_session_factory(), first)
 
-        fake_engine.dispose.assert_awaited_once()
-        self.assertIsNone(session_module._engine)
-        self.assertIsNone(session_module._session_factory)
-
-    async def test_dispose_engine_is_noop_without_engine(self) -> None:
-        session_module._engine = None
-        session_module._session_factory = object()
-
-        await session_module.dispose_engine()
-
-        self.assertIsNone(session_module._engine)
+    async def test_dispose_database_is_noop_without_factory(self) -> None:
+        session_module._session_factory = None
+        await session_module.dispose_database()
         self.assertIsNone(session_module._session_factory)
 
 
 class DatabaseSessionMigrationTests(_SessionModuleStateMixin, unittest.TestCase):
-    def test_apply_known_table_migrations_creates_missing_caddy_state_table(self) -> None:
-        fake_connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+    def _full_schema_without(self, *missing: str) -> sqlite3.Connection:
+        connection = _connection_with()
+        for table_name, statements in TABLE_DDL.items():
+            if table_name not in missing:
+                for statement in statements:
+                    connection.execute(statement)
+        return connection
 
-        with (
-            patch.object(session_module.Base.metadata.tables["app_settings"], "create") as create_app_settings,
-            patch.object(
-                session_module.Base.metadata.tables["caddybuddy_state"],
-                "create",
-            ) as create_table,
-        ):
-            migrated = session_module._apply_known_table_migrations(
-                fake_connection,
-                {
-                    "users",
-                    "caddy_sites",
-                    "ssllabs_targets",
-                    "ssllabs_scans",
-                    "ssllabs_rank_history",
-                    "caddyfile_snapshots",
-                    "caddy_config_versions",
-                    "caddy_sync_events",
-                    "passkeys",
-                    "passkey_challenges",
-                },
-            )
-
+    def test_apply_known_table_migrations_creates_missing_tables(self) -> None:
+        missing = (
+            "app_settings",
+            "caddybuddy_state",
+            "caddyfile_snapshots",
+            "caddy_config_versions",
+            "caddy_sync_events",
+            "passkeys",
+            "passkey_challenges",
+            "ssllabs_targets",
+            "ssllabs_scans",
+            "ssllabs_rank_history",
+        )
+        connection = self._full_schema_without(*missing)
+        migrated = session_module._apply_known_table_migrations(connection, _tables(connection))
         self.assertTrue(migrated)
-        create_app_settings.assert_called_once_with(fake_connection, checkfirst=True)
-        create_table.assert_called_once_with(fake_connection, checkfirst=True)
-
-    def test_apply_known_table_migrations_creates_missing_ssllabs_tables(self) -> None:
-        fake_connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-
-        with (
-            patch.object(session_module.Base.metadata.tables["app_settings"], "create") as create_app_settings,
-            patch.object(session_module.Base.metadata.tables["ssllabs_targets"], "create") as create_targets,
-            patch.object(session_module.Base.metadata.tables["ssllabs_scans"], "create") as create_scans,
-            patch.object(session_module.Base.metadata.tables["ssllabs_rank_history"], "create") as create_history,
-        ):
-            migrated = session_module._apply_known_table_migrations(
-                fake_connection,
-                {
-                    "users",
-                    "caddy_sites",
-                    "caddybuddy_state",
-                    "caddyfile_snapshots",
-                    "caddy_config_versions",
-                    "caddy_sync_events",
-                    "passkeys",
-                    "passkey_challenges",
-                },
-            )
-
-        self.assertTrue(migrated)
-        create_app_settings.assert_called_once_with(fake_connection, checkfirst=True)
-        create_targets.assert_called_once_with(fake_connection, checkfirst=True)
-        create_scans.assert_called_once_with(fake_connection, checkfirst=True)
-        create_history.assert_called_once_with(fake_connection, checkfirst=True)
-
-    def test_apply_known_table_migrations_creates_missing_passkey_tables(self) -> None:
-        fake_connection = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
-
-        with (
-            patch.object(session_module.Base.metadata.tables["passkeys"], "create") as create_passkeys,
-            patch.object(session_module.Base.metadata.tables["passkey_challenges"], "create") as create_challenges,
-        ):
-            migrated = session_module._apply_known_table_migrations(
-                fake_connection,
-                {
-                    "users",
-                    "app_settings",
-                    "caddy_sites",
-                    "caddybuddy_state",
-                    "caddyfile_snapshots",
-                    "caddy_config_versions",
-                    "caddy_sync_events",
-                    "ssllabs_targets",
-                    "ssllabs_scans",
-                    "ssllabs_rank_history",
-                },
-            )
-
-        self.assertTrue(migrated)
-        create_passkeys.assert_called_once_with(fake_connection, checkfirst=True)
-        create_challenges.assert_called_once_with(fake_connection, checkfirst=True)
+        self.assertEqual(_tables(connection), set(TABLE_DDL))
+        self.assertFalse(session_module._apply_known_table_migrations(connection, _tables(connection)))
 
     def test_apply_known_schema_migrations_adds_caddy_sites_columns(self) -> None:
-        executed_sql: list[str] = []
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str) -> None:
-                executed_sql.append(statement)
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {
-                "caddy_sites": {"id", "domain"},
-            },
+        connection = _connection_with(
+            "CREATE TABLE caddy_sites (id INTEGER PRIMARY KEY, domain TEXT NOT NULL, created_at TEXT, updated_at TEXT)",
+            "INSERT INTO caddy_sites (id, domain) VALUES (1, 'a.example.com, www.a.example.com')",
         )
-
-        self.assertTrue(migrated)
-        self.assertEqual(
-            executed_sql,
-            [
-                "ALTER TABLE caddy_sites ADD COLUMN upstream_url TEXT NOT NULL DEFAULT 'http://placeholder.invalid'",
-                "ALTER TABLE caddy_sites ADD COLUMN caddy_directives TEXT",
-                "ALTER TABLE caddy_sites ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1",
-                "ALTER TABLE caddy_sites ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE caddy_sites ADD COLUMN site_name TEXT NOT NULL DEFAULT ''",
-                "UPDATE caddy_sites SET site_name = trim(CASE WHEN instr(domain, ',') > 0 THEN substr(domain, 1, instr(domain, ',') - 1) ELSE domain END) WHERE site_name IS NULL OR site_name = ''",
-                "UPDATE caddy_sites SET enabled = 0 WHERE upstream_url = 'http://placeholder.invalid'",
-            ],
-        )
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
+        row = connection.execute(
+            "SELECT site_name, upstream_url, enabled, maintenance_mode, caddy_directives FROM caddy_sites"
+        ).fetchone()
+        self.assertEqual(row["site_name"], "a.example.com")
+        self.assertEqual(row["upstream_url"], "http://placeholder.invalid")
+        self.assertEqual(row["enabled"], 0)
+        self.assertEqual(row["maintenance_mode"], 0)
+        self.assertIsNone(row["caddy_directives"])
 
     def test_apply_known_schema_migrations_adds_otp_user_columns(self) -> None:
-        executed_sql: list[str] = []
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str) -> None:
-                executed_sql.append(statement)
-
-        migrated = session_module._apply_known_schema_migrations(FakeConnection(), {"users": {"id"}})
-
-        self.assertTrue(migrated)
-        self.assertEqual(
-            executed_sql,
-            [
-                "ALTER TABLE users ADD COLUMN otp_secret TEXT",
-                "ALTER TABLE users ADD COLUMN otp_enabled INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE users ADD COLUMN otp_recovery_codes TEXT",
-                "ALTER TABLE users ADD COLUMN otp_last_verified_counter INTEGER",
-            ],
+        connection = _connection_with("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT)")
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
+        self.assertTrue(
+            {"otp_secret", "otp_enabled", "otp_recovery_codes", "otp_last_verified_counter"}
+            <= session_module._read_table_columns(connection)["users"]
         )
 
     def test_apply_known_schema_migrations_disables_unsupported_ssllabs_schedules(self) -> None:
-        executed_sql: list[str] = []
-
-        class FakeResult:
-            rowcount = 1
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str):
-                executed_sql.append(statement)
-                return FakeResult()
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {"ssllabs_targets": {"id", "host", "schedule_frequency"}},
+        connection = _connection_with(
+            "CREATE TABLE ssllabs_targets (id INTEGER PRIMARY KEY, schedule_frequency TEXT)",
+            "INSERT INTO ssllabs_targets VALUES (1, 'daily'), (2, 'weekly'), (3, NULL)",
         )
-
-        self.assertTrue(migrated)
-        self.assertIn(
-            "UPDATE ssllabs_targets SET schedule_frequency = NULL "
-            "WHERE schedule_frequency IS NOT NULL "
-            "AND schedule_frequency NOT IN ('weekly', 'monthly')",
-            executed_sql,
-        )
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
+        values = [row[0] for row in connection.execute("SELECT schedule_frequency FROM ssllabs_targets ORDER BY id")]
+        self.assertEqual(values, [None, "weekly", None])
 
     def test_apply_known_schema_migrations_repairs_empty_upstream_url_values(self) -> None:
-        executed_sql: list[str] = []
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str):
-                executed_sql.append(statement)
-                if "UPDATE caddy_sites SET upstream_url" in statement:
-                    return SimpleNamespace(rowcount=1)
-                if "UPDATE caddy_sites SET site_name" in statement:
-                    return SimpleNamespace(rowcount=1)
-                return None
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {"caddy_sites": {"id", "domain", "upstream_url", "caddy_directives", "enabled"}},
+        connection = _connection_with(
+            "CREATE TABLE caddy_sites (id INTEGER PRIMARY KEY, site_name TEXT NOT NULL, domain TEXT NOT NULL, "
+            "upstream_url TEXT NOT NULL, caddy_directives TEXT, enabled INTEGER NOT NULL, "
+            "maintenance_mode INTEGER NOT NULL)",
+            "INSERT INTO caddy_sites VALUES (1, 'A', 'a.example.com', '', NULL, 1, 0)",
         )
-
-        self.assertTrue(migrated)
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
         self.assertEqual(
-            executed_sql,
-            [
-                "UPDATE caddy_sites SET upstream_url = 'http://placeholder.invalid' WHERE upstream_url = ''",
-                "ALTER TABLE caddy_sites ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0",
-                "ALTER TABLE caddy_sites ADD COLUMN site_name TEXT NOT NULL DEFAULT ''",
-                "UPDATE caddy_sites SET site_name = trim(CASE WHEN instr(domain, ',') > 0 THEN substr(domain, 1, instr(domain, ',') - 1) ELSE domain END) WHERE site_name IS NULL OR site_name = ''",
-            ],
+            connection.execute("SELECT upstream_url FROM caddy_sites").fetchone()[0],
+            "http://placeholder.invalid",
         )
 
-    def test_apply_known_schema_migrations_uses_tuple_parameters_for_onboarding_state_insert(self) -> None:
-        captured: list[tuple[str, tuple[object, ...]]] = []
-
-        class FakeInsertResult:
-            rowcount = 1
-
-        class FakeDdlResult:
-            rowcount = 0
-
-            @staticmethod
-            def first():
-                return (
-                    (
-                        "CREATE TABLE app_settings (id INTEGER NOT NULL, key VARCHAR(64) NOT NULL, "
-                        "value TEXT NOT NULL, created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, "
-                        "CONSTRAINT ck_app_settings_key CHECK (key IN "
-                        "('caddy_api_url', 'caddyfile_path', 'maintenance_page_html', 'rate_limit_enabled', "
-                        "'ssllabs_email', 'ssllabs_history_retention_days')))"
-                    ),
-                )
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str, params: tuple[object, ...] | None = None):
-                captured.append((statement, params))
-                if statement == "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'":
-                    return FakeDdlResult()
-                return FakeInsertResult()
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {
-                "caddybuddy_state": {"key", "value", "updated_at"},
-                "app_settings": {"id", "key", "value", "created_at", "updated_at"},
-                "caddy_sites": {
-                    "id", "domain", "upstream_url", "caddy_directives", "enabled", "maintenance_mode", "site_name",
-                },
-                "caddy_sync_events": {"id"},
-            },
+    def test_apply_known_schema_migrations_marks_existing_installation_as_onboarded(self) -> None:
+        connection = self._full_schema_without()
+        connection.execute(
+            "INSERT INTO caddy_sites (site_name, domain, upstream_url, enabled, maintenance_mode, created_at, updated_at) "
+            "VALUES ('A', 'a.example.com', 'http://a', 1, 0, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
         )
-
-        self.assertTrue(migrated)
-        param_calls = [(statement, params) for statement, params in captured if params is not None]
-        self.assertEqual(len(param_calls), 1)
-        statement, params = param_calls[0]
-        self.assertIn("INSERT INTO caddybuddy_state (key, value, updated_at)", statement)
-        self.assertIn("EXISTS (SELECT 1 FROM app_settings)", statement)
-        self.assertIn("EXISTS (SELECT 1 FROM caddy_sites)", statement)
-        self.assertIsInstance(params, tuple)
-        self.assertEqual(len(params), 2)
-        payload = json.loads(params[0])
-        self.assertEqual(payload["status"], "completed")
-        self.assertRegex(payload["completed_at"], r"^\d{4}-\d{2}-\d{2}T")
-        self.assertRegex(params[1], r"^\d{4}-\d{2}-\d{2}T")
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
+        value = connection.execute(
+            "SELECT value FROM caddybuddy_state WHERE key = 'caddy_onboarding_wizard'"
+        ).fetchone()[0]
+        self.assertIn('"status":"completed"', value)
 
     def test_apply_known_schema_migrations_skips_onboarding_state_for_empty_factory_default(self) -> None:
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str, params: tuple[object, ...] | None = None):
-                raise AssertionError(f"Unexpected SQL executed: {statement}")
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {"caddybuddy_state": {"key", "value", "updated_at"}},
-        )
-
-        self.assertFalse(migrated)
-
-    def test_apply_known_schema_migrations_does_not_report_repairs_when_no_rows_change(self) -> None:
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str):
-                if statement.startswith("UPDATE caddy_sites"):
-                    return SimpleNamespace(rowcount=0)
-                raise AssertionError(f"Unexpected SQL executed: {statement}")
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {
-                "caddy_sites": {
-                    "id",
-                    "domain",
-                    "upstream_url",
-                    "caddy_directives",
-                    "enabled",
-                    "maintenance_mode",
-                    "site_name",
-                },
-            },
-        )
-
-        self.assertFalse(migrated)
+        connection = self._full_schema_without()
+        columns = session_module._read_table_columns(connection)
+        self.assertFalse(session_module._apply_known_schema_migrations(connection, columns))
+        self.assertEqual(connection.execute("SELECT count(*) FROM caddybuddy_state").fetchone()[0], 0)
 
     def test_apply_known_schema_migrations_rebuilds_app_settings_for_new_allowed_key(self) -> None:
-        executed_sql: list[str] = []
-
-        class FakeResult:
-            @staticmethod
-            def first() -> tuple[str] | None:
-                return (
-                    (
-                        "CREATE TABLE app_settings (id INTEGER NOT NULL, \"key\" VARCHAR(64) NOT NULL, "
-                        "value TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
-                        "CONSTRAINT ck_app_settings_key CHECK (key IN ('caddy_api_url', 'caddyfile_path', 'rate_limit_enabled')))"
-                    ),
-                )
-
-        class FakeConnection:
-            dialect = SimpleNamespace(name="sqlite")
-
-            def exec_driver_sql(self, statement: str):
-                if statement == "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'":
-                    return FakeResult()
-                executed_sql.append(statement)
-                return None
-
-        connection = FakeConnection()
-
-        with (
-            patch.object(session_module.Base.metadata.tables["app_settings"], "create") as create_app_settings,
-            patch.object(
-                session_module,
-                "_sqlite_backup_table_name",
-                return_value="app_settings_backup_test",
-            ),
-        ):
-            migrated = session_module._apply_known_schema_migrations(
-                connection,
-                {"app_settings": {"id", "key", "value", "created_at", "updated_at"}},
-            )
-
-        self.assertTrue(migrated)
-        self.assertEqual(
-            executed_sql,
-            [
-                'DROP TABLE IF EXISTS "app_settings_backup_test"',
-                'CREATE TABLE "app_settings_backup_test" AS SELECT id, "key", value, created_at, updated_at FROM app_settings',
-                "DROP TABLE app_settings",
-                'INSERT INTO app_settings (id, "key", value, created_at, updated_at) SELECT id, "key", value, created_at, updated_at FROM "app_settings_backup_test"',
-                'DROP TABLE "app_settings_backup_test"',
-            ],
+        connection = _connection_with(
+            'CREATE TABLE app_settings (id INTEGER NOT NULL, "key" VARCHAR(64) NOT NULL, value TEXT NOT NULL, '
+            "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (id), "
+            "CONSTRAINT ck_app_settings_key CHECK (key IN ('caddy_api_url', 'caddyfile_path', 'rate_limit_enabled')))",
+            "INSERT INTO app_settings VALUES (1, 'caddy_api_url', 'http://x', 't', 't')",
         )
-        create_app_settings.assert_called_once_with(connection, checkfirst=True)
+        columns = session_module._read_table_columns(connection)
+        self.assertTrue(session_module._apply_known_schema_migrations(connection, columns))
+        connection.execute(
+            "INSERT INTO app_settings (\"key\", value, created_at, updated_at) VALUES ('ssllabs_email', 'a@b.de', 't', 't')"
+        )
+        stored = connection.execute("SELECT value FROM app_settings WHERE \"key\" = 'caddy_api_url'").fetchone()[0]
+        self.assertEqual(stored, "http://x")
+        self.assertEqual({row[1] for row in connection.execute("PRAGMA index_list('app_settings')")}, {"ix_app_settings_key"})
 
     def test_app_settings_allows_current_keys_detects_all_keys(self) -> None:
-        table_sql = """
-            CREATE TABLE app_settings (
-                id INTEGER NOT NULL,
-                "key" VARCHAR(64) NOT NULL,
-                value TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                CONSTRAINT ck_app_settings_key CHECK (key IN ('caddy_api_url', 'caddyfile_path', 'maintenance_page_html', 'rate_limit_enabled', 'ssllabs_email', 'ssllabs_history_retention_days'))
-            )
-        """
-
-        self.assertTrue(session_module._app_settings_allows_current_keys(table_sql))
-
-    def test_app_settings_allows_current_keys_requires_maintenance_page_key(self) -> None:
-        # DDL predating the maintenance page key must trigger an app_settings rebuild.
-        table_sql = """
-            CREATE TABLE app_settings (
-                id INTEGER NOT NULL,
-                "key" VARCHAR(64) NOT NULL,
-                value TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                CONSTRAINT ck_app_settings_key CHECK (key IN ('caddy_api_url', 'caddyfile_path', 'rate_limit_enabled', 'ssllabs_email', 'ssllabs_history_retention_days'))
-            )
-        """
-
-        self.assertFalse(session_module._app_settings_allows_current_keys(table_sql))
-
-    def test_app_settings_allows_current_keys_requires_retention_key(self) -> None:
-        # DDL predating the retention key must trigger an app_settings rebuild.
-        table_sql = """
-            CREATE TABLE app_settings (
-                id INTEGER NOT NULL,
-                "key" VARCHAR(64) NOT NULL,
-                value TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                CONSTRAINT ck_app_settings_key CHECK (key IN ('caddy_api_url', 'caddyfile_path', 'rate_limit_enabled', 'ssllabs_email'))
-            )
-        """
-
-        self.assertFalse(session_module._app_settings_allows_current_keys(table_sql))
-
-    def test_apply_known_schema_migrations_is_noop_for_non_sqlite(self) -> None:
-        class FakeConnection:
-            dialect = SimpleNamespace(name="postgresql")
-
-            def exec_driver_sql(self, statement: str) -> None:
-                raise AssertionError(f"Unexpected SQL executed: {statement}")
-
-        migrated = session_module._apply_known_schema_migrations(
-            FakeConnection(),
-            {"caddy_sites": {"id", "domain"}},
+        sql = "CREATE TABLE app_settings (key TEXT CHECK (key IN ({})))".format(
+            ", ".join(f"'{key}'" for key in session_module._APP_SETTING_KEYS)
         )
+        self.assertTrue(session_module._app_settings_allows_current_keys(sql))
 
-        self.assertFalse(migrated)
+    def test_app_settings_allows_current_keys_requires_every_key(self) -> None:
+        for missing in session_module._APP_SETTING_KEYS:
+            with self.subTest(missing=missing):
+                keys = [key for key in session_module._APP_SETTING_KEYS if key != missing]
+                sql = "CREATE TABLE app_settings (key TEXT CHECK (key IN ({})))".format(
+                    ", ".join(f"'{key}'" for key in keys)
+                )
+                self.assertFalse(session_module._app_settings_allows_current_keys(sql))
 
-    def test_read_existing_unique_constraints_includes_unique_indexes(self) -> None:
-        requested_tables: list[str] = []
+    def test_read_unique_constraints_includes_unique_indexes(self) -> None:
+        connection = _connection_with(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT, c TEXT, UNIQUE (a, b))",
+            "CREATE UNIQUE INDEX ix_t_c ON t (c)",
+        )
+        self.assertEqual(session_module._read_unique_constraints(connection)["t"], {("a", "b"), ("c",)})
 
-        class FakeInspector:
-            def get_table_names(self):
-                return ["caddy_sites"]
+    def test_validation_reports_missing_columns_and_recreates_missing_indexes(self) -> None:
+        connection = self._full_schema_without()
+        connection.execute("DROP INDEX ix_users_email")
+        session_module._validate_existing_schema(connection, _tables(connection), session_module._reference_schema())
+        self.assertIn("ix_users_email", {row[1] for row in connection.execute("PRAGMA index_list('users')")})
 
-            def get_unique_constraints(self, table_name):
-                requested_tables.append(table_name)
-                return []
+        connection.execute("ALTER TABLE passkeys DROP COLUMN transports")
+        with self.assertRaisesRegex(RuntimeError, r"missing columns: passkeys\.transports"):
+            session_module._validate_existing_schema(connection, _tables(connection), session_module._reference_schema())
 
-            def get_indexes(self, table_name):
-                requested_tables.append(table_name)
-                return [{"unique": True, "column_names": ["domain"]}]
-
-        with patch.object(session_module, "inspect", return_value=FakeInspector()):
-            constraints = session_module._read_existing_unique_constraints(object())
-
-        self.assertEqual(constraints, {"caddy_sites": {("domain",)}})
-        self.assertEqual(requested_tables, ["caddy_sites", "caddy_sites"])
+    def test_initialize_schema_matches_reference_for_new_database(self) -> None:
+        connection = _connection_with()
+        session_module._initialize_schema(connection, None)
+        self.assertEqual(_tables(connection), set(TABLE_DDL))
 
 
 if __name__ == "__main__":

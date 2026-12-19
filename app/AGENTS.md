@@ -16,10 +16,10 @@ The CaddyBuddy FastAPI application package — the only package actually distrib
 | Directory | Purpose |
 |-----------|---------|
 | `config/` | Settings (pydantic-settings), rate limiter, logging config. See `config/AGENTS.md`. |
-| `database/` | Async SQLAlchemy engine/session management for the SQLite backend. See `database/AGENTS.md`. |
+| `database/` | `sqlite3` session management (`DbSession`, worker-thread offload) for the SQLite backend. See `database/AGENTS.md`. |
 | `dependencies/` | FastAPI `Depends()` helpers shared across web routes (auth, CSRF, flashes, asset integrity). See `dependencies/AGENTS.md`. |
 | `middleware/` | ASGI middleware: CSRF protection and session/cookie handling. See `middleware/AGENTS.md`. |
-| `models/` | SQLAlchemy ORM entities. See `models/AGENTS.md`. |
+| `models/` | Dataclass row models with validators. See `models/AGENTS.md`. |
 | `repositories/` | DB access layer, one repository per aggregate (users, sites, SSL Labs data, app settings). See `repositories/AGENTS.md`. |
 | `routers/` | HTTP layer: `api.py`/`caddy_api.py` (JSON API) plus the `ui/` subpackage (server-rendered pages). See `routers/AGENTS.md`. |
 | `schemas/` | Pydantic request/response models for the JSON API. See `schemas/AGENTS.md`. |
@@ -31,7 +31,7 @@ The CaddyBuddy FastAPI application package — the only package actually distrib
 ## For AI Agents
 
 ### Working In This Directory
-- Prefer `routers` → `services` → `repositories` for non-trivial workflows. Existing routers may use repositories for simple lookups, and transaction-bound services such as `caddyfile_manager.py` may perform tightly coupled ORM work. Do not add raw SQLAlchemy queries to routers.
+- Prefer `routers` → `services` → `repositories` for non-trivial workflows. Existing routers may use repositories for simple lookups, and services reach the database through repositories (`caddy_state.py` serves the Caddy state tables). Do not add raw SQL to routers.
 - `routers/api.py` + `routers/caddy_api.py` are the JSON API; `routers/ui/*` are server-rendered HTML pages. Keep shared/stable JSON contracts in `schemas/`; small route-local models and streaming responses are established exceptions.
 - Keep asynchronous I/O paths async. Pure parsing/formatting helpers may be synchronous, and blocking filesystem work should use the existing offload patterns.
 
@@ -50,6 +50,6 @@ The CaddyBuddy FastAPI application package — the only package actually distrib
 - All subpackages listed above interlink per the layering described; `main.py` is the composition root that wires them together.
 
 ### External
-- `fastapi`, `sqlalchemy`, `aiosqlite`, `pydantic`/`pydantic-settings`, `jinja2`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3`, `httpx2`.
+- `fastapi`, `gillbates-sqlite-toolkit` (stdlib `sqlite3`), `pydantic`/`pydantic-settings`, `jinja2`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3`, `httpx2`.
 
 <!-- MANUAL: -->

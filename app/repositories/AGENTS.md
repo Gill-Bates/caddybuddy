@@ -4,12 +4,13 @@
 # repositories
 
 ## Purpose
-Database access layer — one repository class per aggregate, wrapping ordinary `AsyncSession` queries against `app/models/entities.py`. A few transaction-bound services own tightly coupled snapshot/state operations; do not expand those exceptions casually.
+Database access layer — one repository class per aggregate, running parameterized `sqlite3` statements through `DbSession.read/write` for the models in `app/models/entities.py`. `caddy_state.py` owns the Caddy state, snapshot, version and sync-event tables used by the transaction-bound services.
 
 ## Key Files
 | File | Description |
 |------|-------------|
 | `users.py` | `UserRepository` + `DuplicateUserError`; username/email normalization and password-hash/role validation helpers; OTP state changes are conditional atomic `UPDATE`s (enrollment only while disabled, strictly increasing TOTP counter, compare-and-swap on recovery-code hashes). |
+| `caddy_state.py` | Caddy key-value state, Caddyfile snapshots, rendered config versions and sync events for the Caddyfile and onboarding services. |
 | `sites.py` | `SiteRepository` + `DuplicateSiteError` for managed `Site` records. |
 | `ssllabs.py` | `SslLabsRepository` plus helpers `active_scan_cutoff` and `site_uses_https`, for SSL Labs targets/scans/rank history. |
 | `passkeys.py` | `PasskeyRepository` for WebAuthn credentials and ceremony challenges. |
@@ -26,7 +27,7 @@ Database access layer — one repository class per aggregate, wrapping ordinary 
 - See `../../tests/test_user_repository.py`, `test_site_repository.py`, `test_app_settings_repository.py`. `ssllabs.py` is covered indirectly via `tests/test_ssllabs_service.py`.
 
 ### Common Patterns
-- Async methods taking an `AsyncSession` parameter (session lifecycle owned by the caller, typically via `app/dependencies/web.py`).
+- Async methods taking a `DbSession` parameter (session lifecycle owned by the caller, typically via `app/dependencies/web.py`).
 - Dialect-aware upserts (see `app_settings.py`) since the app targets SQLite specifically.
 
 ## Dependencies
@@ -35,6 +36,6 @@ Database access layer — one repository class per aggregate, wrapping ordinary 
 - `app/models/entities.py` (the entities being queried); consumed by `app/services/*`.
 
 ### External
-- `sqlalchemy` async ORM/`IntegrityError`.
+- `sqlite3` (stdlib), `app.database.queries` row helpers.
 
 <!-- MANUAL: -->

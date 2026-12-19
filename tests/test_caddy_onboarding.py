@@ -9,17 +9,14 @@ from __future__ import annotations
 import errno
 import os
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy import event, text
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
-
+from app.database.queries import fetch_value
 from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
@@ -29,7 +26,6 @@ _ENV = ModuleEnv(
 )
 
 from app.config.settings import get_settings
-from app.models.base import Base
 from app.services.caddy_onboarding import (
     OnboardingWizardState,
     _atomic_write_text,
@@ -53,6 +49,7 @@ from app.services.runtime_settings import (
     set_caddyfile_path,
     set_ssllabs_email,
 )
+from tests.db_support import create_test_session_factory
 
 
 def tearDownModule() -> None:
@@ -64,33 +61,10 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
         _ENV.apply()
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "onboarding.db"
-        self.engine = create_async_engine(
-            f"sqlite+aiosqlite:///{database_path}",
-            connect_args={"timeout": 30},
-            poolclass=NullPool,
-        )
-
-        @event.listens_for(self.engine.sync_engine, "connect")
-        def _configure_sqlite(dbapi_connection, _connection_record) -> None:
-            cursor = dbapi_connection.cursor()
-            try:
-                cursor.execute("PRAGMA foreign_keys=ON")
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.execute("PRAGMA busy_timeout=30000")
-            finally:
-                cursor.close()
-
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def test_start_onboarding_persists_selected_mode(self) -> None:
@@ -1405,17 +1379,16 @@ class CaddyOnboardingServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lock_onboarding_state_takes_write_lock_after_prior_read(self) -> None:
         async with self.session_factory() as session:
-            await session.execute(text("SELECT 1"))
-            self.assertTrue(session.in_transaction())
+            await session.read(fetch_value, "SELECT 1")
+            self.assertFalse(session.is_active)
             state = await lock_onboarding_state(session)
-            raw_connection = await (await session.connection()).get_raw_connection()
-
             self.assertEqual(state.status, "not_started")
-            self.assertTrue(raw_connection.driver_connection.in_transaction)
+            self.assertTrue(session.is_active)
+
             async with self.session_factory() as competitor:
-                await competitor.execute(text("PRAGMA busy_timeout=0"))
-                with self.assertRaises(OperationalError):
-                    await competitor.execute(text("BEGIN IMMEDIATE"))
+                await competitor.read(lambda connection: connection.execute("PRAGMA busy_timeout=0"))
+                with self.assertRaises(sqlite3.OperationalError):
+                    await competitor.write(fetch_value, "SELECT 1")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 # caddybuddy
 
 ## Purpose
-CaddyBuddy is a focused, server-rendered web control plane for administering a single [Caddy](https://caddyserver.com/) installation: guided first-run onboarding, site and Caddyfile management, certificate visibility/renewal, scheduled SSL Labs assessments, and health monitoring. It is a Python 3.14 FastAPI application (async SQLAlchemy + SQLite, Jinja2 templates) shipped as a single Docker image.
+CaddyBuddy is a focused, server-rendered web control plane for administering a single [Caddy](https://caddyserver.com/) installation: guided first-run onboarding, site and Caddyfile management, certificate visibility/renewal, scheduled SSL Labs assessments, and health monitoring. It is a Python 3.14 FastAPI application (stdlib `sqlite3` + `gillbates-sqlite-toolkit`, Jinja2 templates) shipped as a single Docker image.
 
 ## Key Files
 | File | Description |
@@ -32,7 +32,7 @@ Not documented here (generated, runtime, or tool-local state, all gitignored): `
 
 ### Working In This Directory
 - This is a single-package project: only `app/` ships (see the `[tool.setuptools.packages.find]` comment in `pyproject.toml`). Everything else is dev/docs/CI tooling.
-- Python 3.14 with async-first I/O (FastAPI + SQLAlchemy async ORM + `aiosqlite`). Keep I/O-bound paths async; pure helpers may remain synchronous.
+- Python 3.14 with async-first I/O (FastAPI + stdlib `sqlite3` through `gillbates-sqlite-toolkit`, run on worker threads via `DbSession`). Keep I/O-bound paths async; pure helpers may remain synchronous.
 - Templates are server-rendered Jinja2 (`app/templates/`) — this is not an SPA; there is no frontend build step for the main UI beyond the vendored/bundled JS in `app/static/vendor/`.
 - The app uses one SQLite database with WAL/transaction coordination; an `fcntl` sidecar lock serializes cross-process initialization only. See `app/database/AGENTS.md` before touching session/engine code.
 
@@ -43,7 +43,7 @@ Not documented here (generated, runtime, or tool-local state, all gitignored): `
 - Frontend/UI: `tools/ui-lint/` runs Playwright-based accessibility, visual-regression, and lint checks against the running app; narrow `.mjs` logic tests run with `node --test tests/*.mjs` from the repo root.
 
 ### Common Patterns
-- Preferred layering: `routers/` orchestrate HTTP concerns, `services/` own non-trivial business workflows, `repositories/` own ordinary aggregate access, and `models/` define persistence. Existing routers may call repositories for simple lookups, and transaction-bound services may issue tightly scoped ORM operations; follow the local guide before adding a new exception. `schemas/` holds shared Pydantic API contracts.
+- Preferred layering: `routers/` orchestrate HTTP concerns, `services/` own non-trivial business workflows, `repositories/` own ordinary aggregate access, and `models/` define persistence. Existing routers may call repositories for simple lookups, and services reach the database only through repositories; follow the local guide before adding a new exception. `schemas/` holds shared Pydantic API contracts.
 - Copyright header convention: most `.py`/`.sh` files open with a `#!/usr/bin/env ...` + `Copyright (C) 2026 Gill-Bates` banner comment — match it in new files.
 
 ## Dependencies
@@ -52,7 +52,7 @@ Not documented here (generated, runtime, or tool-local state, all gitignored): `
 - `app/` is self-contained; `docker/` packages it; `docs/` and `tools/` are independent of `app/` at runtime (though `tools/codemirror/` builds an asset consumed by `app/static/vendor/codemirror/`).
 
 ### External
-- Runtime: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `aiosqlite`, `pydantic`/`pydantic-settings`, `jinja2`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3` (HTML sanitization), `httpx2`, `markdown`, `qrcode[pil]` (TOTP provisioning QR codes).
+- Runtime: `fastapi`, `uvicorn[standard]`, `gillbates-sqlite-toolkit`, `pydantic`/`pydantic-settings`, `jinja2`, `itsdangerous`, `bcrypt`, `cryptography`, `nh3` (HTML sanitization), `httpx2`, `markdown`, `qrcode[pil]` (TOTP provisioning QR codes).
 - Docs: `zensical` (`docs` optional-dependency group).
 
 <!-- MANUAL: Any manually added notes below this line are preserved on regeneration -->

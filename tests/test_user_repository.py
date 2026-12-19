@@ -13,11 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 import app.services.auth as auth_module
-from app.models.base import Base
 from app.repositories.users import DuplicateUserError, UserRepository
+from tests.db_support import create_test_session_factory
 
 VALID_BCRYPT_HASH = "$2b$12$" + "a" * 53
 SECOND_BCRYPT_HASH = "$2b$12$" + "b" * 53
@@ -25,7 +23,7 @@ SECOND_BCRYPT_HASH = "$2b$12$" + "b" * 53
 
 class UserRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_create_normalizes_username_and_email(self) -> None:
-        session = SimpleNamespace(add=lambda user: None, flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
 
         user = await repository.create(
@@ -38,10 +36,10 @@ class UserRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(user.username, "Admin")
         self.assertEqual(user.email, "user@example.com")
-        session.flush.assert_awaited_once()
+        session.write.assert_awaited_once()
 
     async def test_create_rejects_blank_username(self) -> None:
-        session = SimpleNamespace(add=lambda user: None, flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
 
         with self.assertRaisesRegex(ValueError, "Username must not be empty"):
@@ -52,28 +50,26 @@ class UserRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 password_hash=VALID_BCRYPT_HASH,
             )
 
-        session.flush.assert_not_awaited()
+        session.write.assert_not_awaited()
 
     async def test_update_last_login_requires_timezone_aware_datetime(self) -> None:
-        session = SimpleNamespace(flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
         user = SimpleNamespace(last_login=None)
 
         with self.assertRaisesRegex(ValueError, "last_login must be timezone-aware"):
             await repository.update_last_login(session, user, datetime.now(UTC).replace(tzinfo=None))
 
-        session.flush.assert_not_awaited()
+        session.write.assert_not_awaited()
 
     async def test_exists_any_returns_true_when_user_row_exists(self) -> None:
-        session = SimpleNamespace(
-            execute=AsyncMock(return_value=SimpleNamespace(scalar_one_or_none=lambda: 1))
-        )
+        session = SimpleNamespace(read=AsyncMock(return_value=1))
         repository = UserRepository()
 
         self.assertTrue(await repository.exists_any(session))
 
     async def test_create_rejects_non_bcrypt_password_hash(self) -> None:
-        session = SimpleNamespace(add=lambda user: None, flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
 
         with self.assertRaisesRegex(ValueError, "password_hash must be a bcrypt hash"):
@@ -84,10 +80,10 @@ class UserRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 password_hash="not-a-bcrypt-hash",
             )
 
-        session.flush.assert_not_awaited()
+        session.write.assert_not_awaited()
 
     async def test_update_password_requires_bcrypt_hash(self) -> None:
-        session = SimpleNamespace(flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
         user = SimpleNamespace(password_hash=VALID_BCRYPT_HASH)
 
@@ -95,7 +91,7 @@ class UserRepositoryTests(unittest.IsolatedAsyncioTestCase):
             await repository.update_password(session, user, "broken-hash")
 
         self.assertEqual(user.password_hash, VALID_BCRYPT_HASH)
-        session.flush.assert_not_awaited()
+        session.write.assert_not_awaited()
 
 
 class AuthBootstrapTests(unittest.IsolatedAsyncioTestCase):
@@ -118,7 +114,7 @@ class AuthBootstrapTests(unittest.IsolatedAsyncioTestCase):
         create.assert_not_awaited()
 
     async def test_update_last_login_accepts_aware_datetime(self) -> None:
-        session = SimpleNamespace(flush=AsyncMock())
+        session = SimpleNamespace(write=AsyncMock(side_effect=lambda _function, instance: instance))
         repository = UserRepository()
         aware_when = datetime.now(UTC)
         user = SimpleNamespace(last_login=None)
@@ -127,24 +123,17 @@ class AuthBootstrapTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIs(updated, user)
         self.assertEqual(user.last_login, aware_when)
-        session.flush.assert_awaited_once()
+        session.write.assert_awaited_once()
 
 
 class UserRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "users.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def test_create_enforces_case_insensitive_username_uniqueness(self) -> None:

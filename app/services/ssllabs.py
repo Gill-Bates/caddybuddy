@@ -724,6 +724,8 @@ class SslLabsService:
                         reference_includes_jitter=True,
                     )
 
+                await ssllabs_repository.save_target(session, target)
+            await ssllabs_repository.save_scan(session, scan)
             await session.commit()
         await self._publish_scan_event(target_id=target_id, scan_id=scan_id, status=status, payload=payload)
 

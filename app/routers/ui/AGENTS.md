@@ -42,6 +42,6 @@ Server-rendered HTML pages — the actual browser-facing application. Each modul
 - `app/services/*` (page data + mutations), `app/repositories/*` (occasionally, for simple lookups via services), `app/schemas/system.py`/`caddy.py` (where JSON is also returned to JS), `app/templates/*`.
 
 ### External
-- `fastapi`, `sqlalchemy` (`AsyncSession` type hints for `Depends(get_db_session)`).
+- `fastapi`, `DbSession` from `app.database.session` (type hint for `Depends(get_db_session)`).
 
 <!-- MANUAL: -->

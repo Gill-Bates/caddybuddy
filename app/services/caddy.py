@@ -13,8 +13,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
-from gillbates_caddy_client import AdaptResult, CaddyAdminError
-from gillbates_caddy_client import CaddyAdminClient as _AdminClient
+from gillbates_caddy2_client import AdaptResult, CaddyAdminError
+from gillbates_caddy2_client import CaddyAdminClient as _AdminClient
 
 from app.config.settings import get_settings
 from app.services.certificates import is_caddy_issuer_name

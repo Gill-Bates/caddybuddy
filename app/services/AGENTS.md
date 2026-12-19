@@ -36,7 +36,7 @@ Business logic layer, sitting between `app/routers/*` and persistence/integratio
 - One `tests/test_<name>_service.py` (or similarly named) file per module — extend the matching file for any behavior change. `caddy_onboarding.py` in particular has two large, separate test files (`test_caddy_onboarding.py`, `test_caddy_onboarding_flow.py`).
 
 ### Common Patterns
-- Async throughout; frequent use of `asyncio` primitives for coordinating with the external Caddy Admin API (`gillbates_caddy_client`) and the SSL Labs and GitHub APIs (`httpx2`).
+- Async throughout; frequent use of `asyncio` primitives for coordinating with the external Caddy Admin API (`gillbates_caddy2_client`) and the SSL Labs and GitHub APIs (`httpx2`).
 - File-locking (`fcntl`) reused in a couple of services (e.g. `renewal.py`) mirroring the pattern in `app/database/session.py`.
 
 ## Dependencies
@@ -45,6 +45,6 @@ Business logic layer, sitting between `app/routers/*` and persistence/integratio
 - `app/repositories/*`, `app/utils/*`, `app/models/entities.py` (return types), `app/config/settings.py`.
 
 ### External
-- `gillbates_caddy_client` (Caddy Admin API), `httpx2` (SSL Labs and GitHub API calls), `asyncio`, standard library.
+- `gillbates_caddy2_client` (Caddy Admin API), `httpx2` (SSL Labs and GitHub API calls), `asyncio`, standard library.
 
 <!-- MANUAL: -->

@@ -22,17 +22,17 @@ from typing import Self
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.database.queries import fetch_one, fetch_value, select_columns
+from app.database.session import DbSession
 from app.services import caddyfile_manager, runtime_settings
 
 
 def tearDownModule() -> None:
     _ENV.restore()
-from app.models.base import Base
 from app.models.entities import CaddyBuddyState, CaddyfileSnapshot, Site
 from app.services.caddy import CaddyServiceError
+from tests.db_support import add_rows, create_test_session_factory
 
 
 class CaddyResultPolicyTests(unittest.TestCase):
@@ -58,14 +58,7 @@ class CaddyOnboardingFlowTests(unittest.IsolatedAsyncioTestCase):
         self.temp_path = Path(self._temp_dir.name)
         self.current_caddyfile_path = self.temp_path / "Caddyfile"
         database_path = self.temp_path / "test.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
         self._runtime_settings_patcher = patch.object(
             caddyfile_manager,
             "get_caddy_config",
@@ -75,7 +68,7 @@ class CaddyOnboardingFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         self._runtime_settings_patcher.stop()
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     def _settings(self, caddyfile_path: Path) -> SimpleNamespace:
@@ -94,12 +87,11 @@ class CaddyOnboardingFlowTests(unittest.IsolatedAsyncioTestCase):
             caddyfile_path_str=str(caddyfile_path),
         )
 
-    async def _get_caddy_config(self, _session: AsyncSession) -> SimpleNamespace:
+    async def _get_caddy_config(self, _session: DbSession) -> SimpleNamespace:
         return self._caddy_config(self.current_caddyfile_path)
 
-    async def _snapshot_count(self, session: AsyncSession) -> int:
-        result = await session.execute(select(func.count(CaddyfileSnapshot.id)))
-        return int(result.scalar_one())
+    async def _snapshot_count(self, session: DbSession) -> int:
+        return int(await session.read(fetch_value, "SELECT count(*) FROM caddyfile_snapshots"))
 
     async def test_runtime_status_reports_missing_caddyfile(self) -> None:
         caddyfile_path = self.temp_path / "missing.Caddyfile"
@@ -216,8 +208,8 @@ example.com {
                 sha256="a" * 64,
                 source_path=str(caddyfile_path),
             )
-            session.add(snapshot)
-            session.add(CaddyBuddyState(key="snapshot_sha256", value=snapshot.sha256))
+            await add_rows(session, snapshot)
+            await add_rows(session, CaddyBuddyState(key="snapshot_sha256", value=snapshot.sha256))
             await session.commit()
 
             baseline = await caddyfile_manager.get_baseline_caddyfile(session)
@@ -248,7 +240,7 @@ example.com {
         caddyfile_path.write_text("", encoding="utf-8")
 
         async with self.session_factory() as session:
-            session.add(
+            await add_rows(session, 
                 Site(
                     site_name="App",
                     domain="app.example.com",
@@ -273,7 +265,7 @@ example.com {
         caddyfile_path.write_text("", encoding="utf-8")
 
         async with self.session_factory() as session:
-            session.add_all([
+            await add_rows(session, *[
                 Site(
                     site_name="App",
                     domain="app.example.com",
@@ -330,8 +322,9 @@ example.com {
                 snapshot_count = await self._snapshot_count(session)
 
                 # Verify site was imported
-                site_result = await session.execute(select(Site).where(Site.domain == "example.com"))
-                site = site_result.scalar_one_or_none()
+                site = await session.read(
+                    fetch_one, Site, f"SELECT {select_columns(Site)} FROM caddy_sites WHERE domain = ?", ("example.com",)
+                )
 
         self.assertEqual(result.status, "onboarded")
         self.assertTrue(result.synced)
@@ -385,8 +378,9 @@ example.com {
                 baseline = await caddyfile_manager.get_baseline_caddyfile(session)
 
                 # Verify site was imported
-                site_result = await session.execute(select(Site).where(Site.domain == "example.com"))
-                site = site_result.scalar_one_or_none()
+                site = await session.read(
+                    fetch_one, Site, f"SELECT {select_columns(Site)} FROM caddy_sites WHERE domain = ?", ("example.com",)
+                )
 
         self.assertEqual(result.status, "onboarded")
         # Baseline should contain global block and snippets but not the site
@@ -781,7 +775,7 @@ example.com {
                 caddy_directives='respond "ok" 200',
                 enabled=True,
             )
-            session.add(site)
+            await add_rows(session, site)
             await session.commit()
 
             with (
