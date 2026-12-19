@@ -292,7 +292,7 @@
                                 {% else %}
                                 <tr>
                                     <td colspan="5" class="text-center text-body-secondary py-4">
-                                        No site domains available yet. Create a site first.
+                                        No site domains available yet. <a href="{{ request.app.url_path_for('sites_page') }}">Create a site</a> first.
                                     </td>
                                 </tr>
                                 {% endfor %}

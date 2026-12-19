@@ -123,9 +123,12 @@ class UISitesTests(unittest.TestCase):
         self.assertNotIn("Upstream URL", response.text)
         self.assertIn('role="switch"', response.text)
         self.assertIn("site-enabled-label", response.text)
-        self.assertIn('<label class="form-label" for="site-domain-entry">Domains</label>', response.text)
+        self.assertIn(
+            '<label class="form-label" for="site-domain-entry">Domains<span class="cb-required-marker" aria-hidden="true">*</span></label>',
+            response.text,
+        )
         self.assertIn(">Enabled</label>", response.text)
-        self.assertIn(">Site</label>", response.text)
+        self.assertIn(">Site<span class=\"cb-required-marker\" aria-hidden=\"true\">*</span></label>", response.text)
         self.assertIn("data-site-config-form", response.text)
         self.assertIn("data-require-csrf", response.text)
         self.assertIn("data-site-save-button", response.text)
@@ -234,7 +237,7 @@ class UISitesTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn('class="site-cert__summary site-cert__summary--expired"', response.text)
         self.assertIn('<span class="site-cert__status">Expired</span>', response.text)
-        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued\s+2026-05-11</div>')
+        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued&nbsp;<time datetime="2026-05-11">2026-05-11</time></div>')
         self.assertNotRegex(response.text, r'<span class="site-cert__status[^>]*aria-label=')
 
     def test_sites_page_includes_safe_save_metadata_for_site_name_only_changes(self) -> None:
@@ -329,6 +332,81 @@ class UISitesTests(unittest.TestCase):
             response.text,
             r"<button[^>]*data-validate-error-prefix=\"Site configuration invalid\"[^>]*disabled",
         )
+
+    def _get_sites(self, url: str, *, role: str = "admin", sites=(), source=None, follow_redirects: bool = False):
+        app = self._build_app()
+        current_user = SimpleNamespace(username="user", role=role)
+        with (
+            patch("app.routers.ui.sites.require_user", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.sites.site_repository.list_all", new=AsyncMock(return_value=list(sites))),
+            patch("app.routers.ui.sites.site_repository.get_by_id", new=AsyncMock(return_value=source)),
+            patch("app.routers.ui.sites.get_cached_certificate_info_for_domains", new=AsyncMock(return_value={})),
+            TestClient(app) as client,
+        ):
+            return client.get(url, follow_redirects=follow_redirects)
+
+    def test_sites_page_copy_from_prefills_create_form_without_domain_or_site_id(self) -> None:
+        source = SimpleNamespace(
+            id=7, site_name="Grafana <Prod>", domain="grafana.example.com", upstream_url="http://g:3000",
+            enabled=False, maintenance_mode=False, caddy_directives="reverse_proxy grafana:3000",
+        )
+
+        response = self._get_sites("/sites?copy_from=7", sites=[source], source=source)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("reverse_proxy grafana:3000</textarea>", response.text)
+        self.assertNotIn('name="site_id"', response.text)
+        self.assertIn("<h2 class=\"h5 mb-0\">Create site</h2>", response.text)
+        self.assertRegex(response.text, r'<input type="hidden" id="site-domain" name="domain"\s+value="">')
+        self.assertRegex(response.text, r'id="site-name" name="site_name" class="form-control"\s+value=""')
+        self.assertNotRegex(response.text, r'name="enabled"[^>]*checked')
+        self.assertIn("data-site-form-open", response.text)
+        self.assertIn("Template: <strong>Grafana &lt;Prod&gt;</strong>", response.text)
+        self.assertIn('data-selected-site-id=\'\'', response.text)
+        self.assertNotRegex(response.text, r'<button type="reset"')
+        self.assertRegex(response.text, r'<a href="/sites"\s+class="btn btn-outline-secondary">Cancel</a>')
+
+    def test_sites_page_copy_from_unknown_site_redirects_with_error(self) -> None:
+        response = self._get_sites("/sites?copy_from=99", source=None)
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/sites")
+
+    def test_sites_page_copy_from_requires_admin(self) -> None:
+        response = self._get_sites("/sites?copy_from=7", role="user")
+
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/")
+
+    def test_sites_page_edit_ignores_copy_from_and_keeps_site_id(self) -> None:
+        site = SimpleNamespace(
+            id=1, site_name="Edit Me", domain="edit.example.com", upstream_url="http://e:80",
+            enabled=True, maintenance_mode=False, caddy_directives="reverse_proxy e:80",
+        )
+
+        response = self._get_sites("/sites/1?copy_from=2", sites=[site], source=site)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('name="site_id" value="1"', response.text)
+        self.assertNotIn("data-site-template-hint", response.text)
+
+    def test_sites_page_renders_copy_action_and_table_semantics(self) -> None:
+        site = SimpleNamespace(
+            id=4, site_name="Shop", domain="shop.example.com", upstream_url="http://shop:80",
+            enabled=True, maintenance_mode=False, caddy_directives="reverse_proxy shop:80",
+        )
+
+        response = self._get_sites("/sites", sites=[site])
+
+        self.assertIn('href="/sites?copy_from=4#form-panel"', response.text)
+        self.assertIn('aria-label="Copy Shop as template"', response.text)
+        self.assertIn('<caption class="visually-hidden">Configured Caddy sites</caption>', response.text)
+        self.assertEqual(response.text.count('<th scope="col"'), 4)
+        self.assertIn('<th scope="row" data-label="Site">', response.text)
+        self.assertIn('aria-describedby="site-caddy-directives-hint"', response.text)
+        self.assertIn('id="site-caddy-directives-hint"', response.text)
+        self.assertIn('enterkeyhint="search" inputmode="search"', response.text)
+        self.assertRegex(response.text, r"data-sites-count aria-live=\"polite\" aria-atomic=\"true\"")
 
     def test_sites_certificates_endpoint_returns_primary_domain_data(self) -> None:
         app = self._build_app()
@@ -476,7 +554,7 @@ class UISitesTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn('class="site-cert__summary site-cert__summary--valid"', response.text)
-        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued\s+2026-05-28</div>')
+        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued&nbsp;<time datetime="2026-05-28">2026-05-28</time></div>')
         # A hover-only hint is unreachable on touch devices, so the date must not
         # hide in a title or tooltip.
         self.assertNotIn('title="Issued', response.text)
@@ -513,7 +591,7 @@ class UISitesTests(unittest.TestCase):
             response = client.get("/sites")
 
         self.assertEqual(response.status_code, 200)
-        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued\s+2026-05-11</div>')
+        self.assertRegex(response.text, r'<div class="site-cert__issued">Issued&nbsp;<time datetime="2026-05-11">2026-05-11</time></div>')
         self.assertRegex(response.text, r'class="visually-hidden">68 days\s+remaining</span>')
         self.assertNotRegex(response.text, r'<span class="site-cert__days[^>]*aria-label=')
 
@@ -889,7 +967,7 @@ class UISitesTests(unittest.TestCase):
 
         response = self._render_sites_list(site)
 
-        self.assertRegex(response.text, r'<button[^>]*data-site-run-toggle="stopped"[^>]*disabled\s+aria-disabled="true"')
+        self.assertRegex(response.text, r'<button[^>]*data-site-run-toggle="stopped"[^>]*disabled>')
         self.assertNotIn("site-maintenance-badge", response.text)
 
     def _post_maintenance(self, site, form_data, *, deploy_result=(True, "ok")):

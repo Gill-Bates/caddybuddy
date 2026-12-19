@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -210,6 +211,34 @@ class SiteRepositoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertFalse(exists)
+
+    async def test_list_all_orders_names_case_insensitively_without_nocase_collation(self) -> None:
+        repository = SiteRepository()
+        async with self.session_factory() as session:
+            for name, domain in (
+                ("Wirebuddy", "wire.example.com"),
+                ("caddy", "caddy.example.com"),
+                ("Docker", "docker.example.com"),
+            ):
+                await repository.create(
+                    session,
+                    site_name=name,
+                    domain=domain,
+                    caddy_directives="reverse_proxy backend.example.test:443",
+                )
+            await session.commit()
+
+        # A column added by the ALTER TABLE migration has no NOCASE collation; CTAS reproduces that.
+        async with self.engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE caddy_sites_plain AS SELECT * FROM caddy_sites"))
+            await connection.execute(text("DROP TABLE caddy_sites"))
+            await connection.execute(text("ALTER TABLE caddy_sites_plain RENAME TO caddy_sites"))
+            raw = await connection.execute(text("SELECT site_name FROM caddy_sites ORDER BY site_name"))
+            self.assertEqual([row[0] for row in raw], ["Docker", "Wirebuddy", "caddy"])
+
+        async with self.session_factory() as session:
+            sites = await repository.list_all(session)
+        self.assertEqual([site.site_name for site in sites], ["caddy", "Docker", "Wirebuddy"])
 
 
 if __name__ == "__main__":

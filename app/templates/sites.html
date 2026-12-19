@@ -6,7 +6,7 @@
 <section class="app-page app-page--sites"
     data-sites-certificates-url="{{ request.app.url_path_for('sites_certificates') }}"
     data-sites-page-url="{{ request.app.url_path_for('sites_page') }}"
-    {% if selected_site %}data-site-form-open{% endif %}>
+    {% if selected_site or template_site %}data-site-form-open{% endif %}>
     <div class="app-page__header">
         <div class="app-page__lede">
             <p class="eyebrow mb-2">Configuration</p>
@@ -14,6 +14,7 @@
         </div>
     </div>
 
+    {% set form_source = selected_site or template_site %}
     <div class="row app-grid">
         <div class="col-xl-5 sites-form-column" data-site-form-home>
             <div class="panel-card sites-form-panel" id="form-panel">
@@ -27,9 +28,14 @@
                     {% if selected_site %}
                     <input type="hidden" name="site_id" value="{{ selected_site.id }}">
                     {% endif %}
+                    {% if template_site %}
+                    <p class="form-text mb-0 sites-form-panel__template" role="status" data-site-template-hint>
+                        Template: <strong>{{ template_site.site_name }}</strong>. Enter a new name and domain to create a new site.
+                    </p>
+                    {% endif %}
 
                     <div class="sites-form-panel__field">
-                        <label class="form-label" for="site-name">Site</label>
+                        <label class="form-label" for="site-name">Site<span class="cb-required-marker" aria-hidden="true">*</span></label>
                         <input type="text" id="site-name" name="site_name" class="form-control"
                             value="{{ selected_site.site_name if selected_site else '' }}" maxlength="255"
                             autocomplete="off" inputmode="text" placeholder="e.g. Grafana" required>
@@ -37,7 +43,7 @@
 
                     <div class="tag-input" data-domain-tag-input data-existing-domains='{{ domain_catalog | tojson }}'
                         data-selected-site-id='{{ selected_site.id if selected_site else "" }}' data-max-domains="25">
-                        <label class="form-label" for="site-domain-entry">Domains</label>
+                        <label class="form-label" for="site-domain-entry">Domains<span class="cb-required-marker" aria-hidden="true">*</span></label>
                         <input type="hidden" id="site-domain" name="domain"
                             value="{{ selected_site.domain if selected_site else '' }}">
                         <div class="tag-input__shell form-control" data-domain-tag-shell>
@@ -53,18 +59,19 @@
                     </div>
 
                     <div class="sites-form-panel__config">
-                        <label class="form-label" for="site-caddy-directives">Config</label>
+                        <label class="form-label" for="site-caddy-directives">Config<span class="cb-required-marker" aria-hidden="true">*</span></label>
                         <textarea id="site-caddy-directives" name="caddy_directives" rows="18"
                             class="form-control font-monospace" spellcheck="false" autocapitalize="off"
                             autocomplete="off" wrap="off" data-responsive-code-textarea maxlength="262144"
-                            required>{{ selected_site.caddy_directives if selected_site and selected_site.caddy_directives else '' }}</textarea>
-                        <div class="form-text">Example: <code>reverse_proxy 127.0.0.1:3000</code>. Press Escape, then Tab to leave the editor.</div>
+                            aria-describedby="site-caddy-directives-hint"
+                            required>{{ form_source.caddy_directives if form_source and form_source.caddy_directives else '' }}</textarea>
+                        <div class="form-text" id="site-caddy-directives-hint">Example: <code>reverse_proxy 127.0.0.1:3000</code>. Press Escape, then Tab to leave the editor.</div>
                     </div>
 
                     <div class="d-flex align-items-center flex-wrap gap-2 sites-form-panel__actions">
                         <div class="form-check form-switch d-flex align-items-center gap-2 ps-0">
                             <input class="form-check-input m-0" type="checkbox" role="switch" value="true"
-                                id="site-enabled" name="enabled" {% if not selected_site or selected_site.enabled
+                                id="site-enabled" name="enabled" {% if not form_source or form_source.enabled
                                 %}checked{% endif %}>
                             <label class="form-check-label fw-semibold site-enabled-label"
                                 for="site-enabled">Enabled</label>
@@ -103,6 +110,9 @@
                             {% if selected_site %}
                             <a href="{{ request.app.url_path_for('sites_page') }}"
                                 class="btn btn-outline-secondary">Cancel</a>
+                            {% elif template_site %}
+                            <a href="{{ request.app.url_path_for('sites_page') }}"
+                                class="btn btn-outline-secondary">Cancel</a>
                             {% else %}
                             <button type="reset" class="btn btn-outline-secondary" data-site-form-clear>Clear</button>
                             {% endif %}
@@ -119,7 +129,7 @@
                 <div class="panel-card__header sites-list-panel__header">
                     <div class="sites-list-panel__title">
                         <h2 class="h5 mb-0">All Sites</h2>
-                        <p class="sites-list-panel__count mb-0" data-sites-count>{{ sites | length }} configured</p>
+                        <p class="sites-list-panel__count mb-0" data-sites-count aria-live="polite" aria-atomic="true">{{ sites | length }} configured</p>
                     </div>
                     <button type="button" class="btn btn-primary btn-sm sites-add-btn" data-site-form-modal-open>
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -141,7 +151,7 @@
                         <input type="search" class="sites-search__input"
                             placeholder="Search sites &amp; domains…"
                             aria-label="Search sites and domains"
-                            data-sites-search-input
+                            data-sites-search-input enterkeyhint="search" inputmode="search"
                             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
                         <select class="form-select form-select-sm sites-search__state" aria-label="Filter by state"
                             data-sites-state-filter>
@@ -155,6 +165,7 @@
                 <div class="sites-list-scroll">
                     <div class="table-responsive">
                         <table class="table table--management sites-table align-middle mb-0">
+                            <caption class="visually-hidden">Configured Caddy sites</caption>
                             <colgroup>
                                 <col class="sites-table__site-col">
                                 <col class="sites-table__domain-col">
@@ -163,10 +174,10 @@
                             </colgroup>
                             <thead>
                                 <tr>
-                                    <th>Site</th>
-                                    <th>Domain</th>
-                                    <th>Certificate</th>
-                                    <th class="text-end">Actions</th>
+                                    <th scope="col">Site</th>
+                                    <th scope="col">Domain</th>
+                                    <th scope="col">Certificate</th>
+                                    <th scope="col" class="text-end">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -177,7 +188,7 @@
                                 {% set site_handler = handler_by_site_id.get(site.id) %}
                                 <tr {% if selected_site and selected_site.id==site.id %}class="table-active" {% endif
                                     %}>
-                                    <td data-label="Site">
+                                    <th scope="row" data-label="Site">
                                         <div class="site-row-title">
                                             <span
                                                 class="status-dot site-status-dot {% if site.enabled and site.maintenance_mode %}status-dot--maintenance{% elif site.enabled %}status-dot--online{% else %}status-dot--offline{% endif %}"
@@ -193,7 +204,7 @@
                                             <span class="visually-hidden">{% if site.enabled and site.maintenance_mode %}Stopped{% elif site.enabled %}Enabled{% else
                                                 %}Disabled{% endif %}</span>
                                         </div>
-                                    </td>
+                                    </th>
                                     <td data-label="Domain">
                                         <div class="site-domain-badges" role="group" aria-label="Domains for {{ site.site_name }}">
                                             {% for normalized_domain in site_domains %}
@@ -226,8 +237,8 @@
                                             </div>
                                             {% if site_cert.issued_at %}
                                             <div class="site-cert__meta">
-                                                <div class="site-cert__issued">Issued {{
-                                                    site_cert.issued_at.strftime('%Y-%m-%d') }}</div>
+                                                <div class="site-cert__issued">Issued&nbsp;<time datetime="{{ site_cert.issued_at.strftime('%Y-%m-%d') }}">{{
+                                                    site_cert.issued_at.strftime('%Y-%m-%d') }}</time></div>
                                             </div>
                                             {% endif %}
                                             {% elif site_cert and site_cert.error_message %}
@@ -273,8 +284,7 @@
                                                     data-confirm-accept="Stop site" data-confirm-btn-class="btn-warning"
                                                     {% endif %}
                                                     aria-label="{{ ('Start ' if site_stopped else 'Stop ') ~ site.site_name }}"
-                                                    title="{{ run_state_title }}" {% if not site.enabled %}disabled
-                                                    aria-disabled="true"{% endif %}>
+                                                    title="{{ run_state_title }}" {% if not site.enabled %}disabled{% endif %}>
                                                     {% if site_stopped %}
                                                     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"
                                                         aria-hidden="true" focusable="false">
@@ -286,7 +296,6 @@
                                                         <rect x="5" y="5" width="14" height="14" rx="2"></rect>
                                                     </svg>
                                                     {% endif %}
-                                                    <span class="visually-hidden">{{ 'Start site' if site_stopped else 'Stop site' }}</span>
                                                 </button>
                                             </form>
                                             <a href="{{ request.app.url_path_for('sites_page', site_id=site.id) }}#form-panel"
@@ -300,7 +309,17 @@
                                                     <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z">
                                                     </path>
                                                 </svg>
-                                                <span class="visually-hidden">Edit site</span>
+                                            </a>
+                                            <a href="{{ request.app.url_path_for('sites_page') }}?copy_from={{ site.id }}#form-panel"
+                                                class="btn btn-sm btn-outline-secondary btn--icon-only"
+                                                aria-label="Copy {{ site.site_name }} as template"
+                                                title="Copy {{ site.site_name }} as template">
+                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+                                                    stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                                                    stroke-linejoin="round" aria-hidden="true" focusable="false">
+                                                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                                </svg>
                                             </a>
                                             {% if primary_domain %}
                                             {% set renewal = renewals.get(site.id) %}
@@ -357,7 +376,7 @@
                                                     data-requires-confirmation="{{ 'true' if renewal and renewal.requires_confirmation else 'false' }}"
                                                     aria-label="Renew certificate for {{ site.site_name }}"
                                                     title="{{ renewal_hint or ('Renew certificate for ' ~ site.site_name) }}" {% if
-                                                    certificate_action_disabled %}disabled aria-disabled="true"{% endif %}>
+                                                    certificate_action_disabled %}disabled{% endif %}>
                                                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
                                                         stroke="currentColor" stroke-width="2" stroke-linecap="round"
                                                         stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -368,7 +387,6 @@
                                                         </path>
                                                         <path d="M16 16h5v5"></path>
                                                     </svg>
-                                                    <span class="visually-hidden">Renew certificate</span>
                                                 </button>
                                             </form>
                                             {% if certificate_action_disabled and renewal_hint %}
@@ -399,7 +417,6 @@
                                                         <path d="M10 11v6"></path>
                                                         <path d="M14 11v6"></path>
                                                     </svg>
-                                                    <span class="visually-hidden">Delete site</span>
                                                 </button>
                                             </form>
                                         </div>

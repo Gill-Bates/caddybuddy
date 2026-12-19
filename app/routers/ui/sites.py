@@ -210,9 +210,10 @@ async def sites_certificates(
 async def sites_page(
     request: Request,
     site_id: int | None = None,
+    copy_from: int | None = None,
     session: AsyncSession = Depends(get_db_session),
 ):
-    """Render sites management page."""
+    """Render sites management page; ``copy_from`` prefills the create form from an existing site."""
     current_user = await require_user(request, session)
     if current_user is None:
         return redirect_to("/login")
@@ -230,6 +231,13 @@ async def sites_page(
     if site_id and selected_site is None:
         push_flash(request, "danger", "Site not found.")
         return redirect_to("/sites")
+
+    template_site = None
+    if copy_from is not None and selected_site is None:
+        template_site = await site_repository.get_by_id(session, copy_from)
+        if template_site is None:
+            push_flash(request, "danger", "Source site not found.")
+            return redirect_to("/sites")
 
     site_domains_by_site_id = {
         site.id: split_domain_names(site.domain)
@@ -273,6 +281,7 @@ async def sites_page(
         "page_title": "Sites",
         "sites": sites,
         "selected_site": selected_site,
+        "template_site": template_site,
         "domain_catalog": domain_catalog,
         "cert_info": cert_info,
         "site_domains_by_site_id": site_domains_by_site_id,

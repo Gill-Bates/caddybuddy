@@ -123,7 +123,12 @@ class SiteRepository:
         limit: int | None = None,
         enabled_only: bool = False,
     ) -> list[Site]:
-        statement = select(Site).order_by(Site.site_name.asc(), Site.domain.asc())
+        # Explicit lower(): databases migrated via ADD COLUMN lack the NOCASE collation of site_name.
+        statement = select(Site).order_by(
+            func.lower(Site.site_name).asc(),
+            func.lower(Site.domain).asc(),
+            Site.id.asc(),
+        )
         if enabled_only:
             statement = statement.where(Site.enabled.is_(True))
         if limit is not None:

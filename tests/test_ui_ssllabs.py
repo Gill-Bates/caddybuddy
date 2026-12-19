@@ -59,6 +59,23 @@ class UISslLabsTests(unittest.TestCase):
             ],
         )
 
+    def test_ssllabs_page_empty_state_links_to_sites_page(self) -> None:
+        app = self._build_app()
+        current_user = SimpleNamespace(username="admin", role="admin")
+        with (
+            patch("app.routers.ui.ssllabs.require_user", new=AsyncMock(return_value=current_user)),
+            patch("app.routers.ui.ssllabs.ssllabs_service.sync_targets", new=AsyncMock()),
+            patch(
+                "app.routers.ui.ssllabs.ssllabs_repository.list_targets_with_latest_scans",
+                new=AsyncMock(return_value=[]),
+            ),
+            TestClient(app) as client,
+        ):
+            response = client.get("/ssl-labs")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('<a href="/sites">Create a site</a> first.', response.text)
+
     def test_ssllabs_page_renders_rows_and_external_notice(self) -> None:
         app = self._build_app()
         current_user = SimpleNamespace(username="admin", role="admin")

@@ -970,7 +970,21 @@
                     const td = document.createElement("td");
                     td.colSpan = 4;
                     td.className = "text-center text-body-secondary py-4";
-                    td.textContent = "No sites match your search.";
+                    const message = document.createElement("span");
+                    message.textContent = "No sites match your search or filter.";
+                    const clearButton = document.createElement("button");
+                    clearButton.type = "button";
+                    clearButton.className = "btn btn-sm btn-outline-secondary ms-2";
+                    clearButton.textContent = "Clear";
+                    clearButton.addEventListener("click", () => {
+                        input.value = "";
+                        if (stateFilter instanceof HTMLSelectElement) {
+                            stateFilter.value = "";
+                        }
+                        applyFilter();
+                        input.focus();
+                    });
+                    td.append(message, clearButton);
                     emptyRow.append(td);
                     tbody.append(emptyRow);
                 }
