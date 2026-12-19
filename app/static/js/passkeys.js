@@ -1,6 +1,7 @@
 //
 // app/static/js/passkeys.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // WebAuthn ceremonies for passkey sign-in and enrollment; the server renders the

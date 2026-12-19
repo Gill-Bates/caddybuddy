@@ -2,7 +2,9 @@
 #
 # tests/db_support.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
+
 """Real SQLite databases for tests that exercise repositories and services."""
 
 from __future__ import annotations

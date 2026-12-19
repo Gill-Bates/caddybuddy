@@ -2,6 +2,7 @@
 #
 # docker/entrypoint.sh
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 # Runs as root to bootstrap directories/permissions, then drops to app user.

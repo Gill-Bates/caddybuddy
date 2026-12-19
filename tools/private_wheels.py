@@ -2,6 +2,7 @@
 #
 # tools/private_wheels.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Ties the private gillbates-* wheels to uv.lock; the file is identical in every repository.

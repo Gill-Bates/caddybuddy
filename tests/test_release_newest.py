@@ -2,6 +2,7 @@
 #
 # tests/test_release_newest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Version comparison, Docker Hub paging and tag cleanup of tools/release_newest.py."""

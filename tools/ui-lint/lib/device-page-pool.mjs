@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/device-page-pool.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export function createDevicePagePool({

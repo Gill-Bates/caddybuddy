@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/totp.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { createHmac } from 'node:crypto';

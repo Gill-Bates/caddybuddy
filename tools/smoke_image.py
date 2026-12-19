@@ -2,6 +2,7 @@
 #
 # tools/smoke_image.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Smoke-test a locally built CaddyBuddy image against a mock Caddy admin API.

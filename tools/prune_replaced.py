@@ -2,6 +2,7 @@
 #
 # tools/prune_replaced.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Delete the Docker Hub objects a release run replaced.

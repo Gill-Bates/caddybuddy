@@ -2,6 +2,7 @@
 #
 # app/database/queries.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Row helpers shared by the repositories and transaction-bound services.

@@ -2,6 +2,7 @@
 #
 # tests/test_prune_replaced.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Replaced-object pruning of tools/prune_replaced.py: never delete what a tag still reaches."""

@@ -2,6 +2,7 @@
 #
 # tools/trivy_report.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Validate a Trivy JSON report, prove its coverage and print the markdown verdict.

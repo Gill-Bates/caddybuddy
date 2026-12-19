@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/result-serializer.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { SENSITIVE_TEXT_RE, URL_IN_TEXT_RE } from './constants.mjs';

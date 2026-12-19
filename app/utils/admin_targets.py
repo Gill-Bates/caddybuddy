@@ -2,6 +2,7 @@
 #
 # app/utils/admin_targets.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Host names CaddyBuddy accepts as Caddy Admin API targets.

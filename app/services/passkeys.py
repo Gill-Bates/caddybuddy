@@ -2,6 +2,7 @@
 #
 # app/services/passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WebAuthn (passkey) registration and authentication.

@@ -2,6 +2,7 @@
 #
 # app/services/caddy_onboarding.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """First-run Caddy onboarding wizard service."""

@@ -2,6 +2,7 @@
 #
 # tools/release_meta.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Resolve the release build plan and validate the build metadata.
