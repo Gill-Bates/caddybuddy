@@ -4537,12 +4537,6 @@ body.app-body--menu-open .app-sidebar {
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
-.ssllabs-endpoint-key {
-    margin: 0;
-    padding: 0.4rem 0.75rem;
-    color: var(--cb-muted);
-    font-size: 0.8rem;
-}
 
 .ssllabs-result__error {
     max-width: 28rem;
