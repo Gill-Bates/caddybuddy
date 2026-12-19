@@ -147,14 +147,20 @@ class UISslLabsTests(unittest.TestCase):
         self.assertNotIn("View report", response.text)
         self.assertNotIn("Check SSL Labs", response.text)
         self.assertIn("Start SSL Labs checks here", response.text)
-        self.assertIn('class="table table--management align-middle mb-0 ssllabs-table"', response.text)
+        self.assertIn('class="table table--management table-hover align-middle mb-0 ssllabs-table"', response.text)
         self.assertIn('class="ssllabs-table__site-col"', response.text)
+        self.assertIn('class="ssllabs-table__domain-col"', response.text)
         self.assertIn('class="ssllabs-table__result-col"', response.text)
         self.assertIn('class="ssllabs-table__scheduler-col"', response.text)
         self.assertIn('class="ssllabs-table__actions-col"', response.text)
         self.assertIn('class="table-responsive ssllabs-table-wrap"', response.text)
         self.assertIn('data-label="Site"', response.text)
-        self.assertIn('data-label="Domain / Result"', response.text)
+        self.assertIn('data-label="Domain"', response.text)
+        self.assertIn('data-label="Rating"', response.text)
+        self.assertIn('<th scope="col">Rating</th>', response.text)
+        self.assertIn("Schedule / next run", response.text)
+        self.assertIn('enterkeyhint="search"', response.text)
+        self.assertIn('Caddy site enabled', response.text)
         self.assertIn('data-label="Schedule"', response.text)
         self.assertIn('data-label="Actions"', response.text)
         self.assertIn('<div class="ssllabs-domain-card"', response.text)
@@ -169,7 +175,7 @@ class UISslLabsTests(unittest.TestCase):
         self.assertNotIn(">Save</button>", response.text)
         self.assertIn("data-ssllabs-autosave", response.text)
         self.assertIn('class="ssllabs-schedule-form__controls"', response.text)
-        self.assertIn('class="ssllabs-schedule-form__next-run"', response.text)
+        self.assertIn('class="ssllabs-schedule-form__next-run font-monospace text-nowrap"', response.text)
         self.assertIn('aria-describedby="ssllabs-schedule-next-run-1"', response.text)
         self.assertIn('datetime="2026-05-28T12:00:00+00:00"', response.text)
         self.assertNotIn('<option disabled data-ui-lint-dynamic>Next run', response.text)
@@ -196,7 +202,7 @@ class UISslLabsTests(unittest.TestCase):
             css,
         )
         self.assertIn(
-            '.ssllabs-table td[data-label="Domain / Result"] {\n        grid-column: 1 / -1;',
+            '.ssllabs-table td[data-label="Domain"],\n    .ssllabs-table td[data-label="Rating"] {\n        grid-column: 1 / -1;',
             css,
         )
         self.assertIn(

@@ -2182,7 +2182,7 @@ body.app-body--menu-open .app-sidebar {
     min-width: 0;
 }
 
-.ssllabs-table td {
+.ssllabs-table :is(td, tbody th) {
     vertical-align: top;
     /* Tighter than the base 0.8rem cell padding, which on top of each card's padding makes
        rows airy; the card border already separates the site rows. */
@@ -2233,14 +2233,9 @@ body.app-body--menu-open .app-sidebar {
 
 .ssllabs-filterbar {
     flex: 0 0 auto;
-    display: grid;
-    grid-template-columns: minmax(14rem, 0.8fr) minmax(9rem, 11rem) auto auto;
-    gap: 0.75rem;
-    align-items: center;
     padding: 0.35rem 1.05rem;
     border-bottom: 1px solid rgba(21, 34, 46, 0.08);
 }
-
 .ssllabs-filterbar .form-control,
 .ssllabs-filterbar .form-select {
     min-height: var(--cb-table-toolbar-size);
@@ -2277,7 +2272,6 @@ body.app-body--menu-open .app-sidebar {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    justify-self: end;
     min-block-size: var(--cb-table-toolbar-size);
     height: var(--cb-table-toolbar-size);
     padding: 0.35rem 0.85rem;
@@ -2307,8 +2301,11 @@ body.app-body--menu-open .app-sidebar {
 
 /* SSL Labs scan rows use the panel itself as their primary surface. Individual
    domains are intentionally flat so repeated healthy results stay quiet. */
-.ssllabs-table__result-col {
+.ssllabs-table__domain-col {
     width: auto;
+}
+.ssllabs-table__result-col {
+    width: 7.5rem;
 }
 
 .ssllabs-table__scheduler-col {
@@ -2326,18 +2323,19 @@ body.app-body--menu-open .app-sidebar {
     z-index: 2;
     background: var(--cb-surface);
 }
-.ssllabs-table td {
+.ssllabs-table :is(td, tbody th) {
     padding-inline: 0.75rem;
     border-bottom-color: transparent;
 }
 
 /* Rows of one site sit close together; the border reappears only at the next site, so
    the eye reads site groups rather than a uniform list. */
-.ssllabs-table tr[data-ssllabs-site-group-end] td {
+.ssllabs-table tr[data-ssllabs-site-group-end] :is(td, th) {
     border-bottom-color: rgba(21, 34, 46, 0.08);
 }
 
 .ssllabs-table .ssllabs-site-cell {
+    font-weight: inherit;
     padding-inline: 0.9rem;
     background: rgba(21, 34, 46, 0.025);
     border-right: 1px solid rgba(21, 34, 46, 0.06);
@@ -2391,11 +2389,33 @@ body.app-body--menu-open .app-sidebar {
     font-weight: 700;
 }
 
+.ssllabs-result__endpoints {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.4rem;
+    margin-top: 0.2rem;
+}
+.ssllabs-rating {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 0.25rem;
+    min-height: 2.1rem;
+}
 .ssllabs-endpoint-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
     min-height: 1.5rem;
-    padding: 0;
-    border: 0;
-    background: transparent;
+    padding: 0.05rem 0.55rem;
+    border: 1px solid rgba(21, 34, 46, 0.12);
+    border-radius: 999px;
+    background: rgba(21, 34, 46, 0.03);
+    font-family: var(--bs-font-monospace);
+    font-size: 0.75rem;
+    font-weight: 400;
+    max-width: 100%;
 }
 
 .ssllabs-endpoint-chip__check {
@@ -2442,6 +2462,9 @@ body.app-body--menu-open .app-sidebar {
     font-size: 0.82rem;
 }
 
+.ssllabs-schedule-form__next-label {
+    display: none;
+}
 .ssllabs-schedule-form__next-run {
     min-width: 0;
     color: var(--cb-muted);
@@ -2452,7 +2475,11 @@ body.app-body--menu-open .app-sidebar {
 }
 
 .ssllabs-filterbar__search {
-    max-width: 32rem;
+    flex: 0 1 20rem;
+    min-width: 12rem;
+}
+.ssllabs-filterbar .form-select {
+    min-width: 9rem;
 }
 
 /* An inset shadow instead of a border keeps the group as tall as its buttons, in line
@@ -2460,7 +2487,6 @@ body.app-body--menu-open .app-sidebar {
 .ssllabs-filterbar__quick-filters {
     display: inline-flex;
     align-items: center;
-    justify-self: start;
     gap: 0.25rem;
     min-width: 0;
     border-radius: 999px;
@@ -2487,29 +2513,9 @@ body.app-body--menu-open .app-sidebar {
     background: rgba(255, 255, 255, 0.82);
 }
 
-@media (max-width: 67.999rem) {
-    .ssllabs-filterbar {
-        grid-template-columns: minmax(12rem, 1fr) minmax(9rem, 11rem) auto;
-    }
-
-    .ssllabs-filterbar__quick-filters {
-        grid-column: 1 / -1;
-    }
-}
-
 @media (max-width: 767.98px) {
-    .ssllabs-filterbar {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    /* Stacked controls start at the left edge; a right-aligned Clear would
-       float detached from the filters above it. */
-    .ssllabs-filterbar [data-ssllabs-clear-filters] {
-        justify-self: start;
-    }
-
     .ssllabs-filterbar__search {
-        max-width: none;
+        flex: 1 1 100%;
     }
 
     /* Drop out of table layout so the row grid below can lay each site out as a
@@ -2533,8 +2539,7 @@ body.app-body--menu-open .app-sidebar {
         margin-bottom: 0.65rem;
     }
 
-    .ssllabs-table td,
-    .ssllabs-table .ssllabs-site-cell {
+    .ssllabs-table :is(td, tbody th) {
         display: block;
         padding: 0;
         background: transparent;
@@ -2545,7 +2550,8 @@ body.app-body--menu-open .app-sidebar {
         grid-column: 1 / -1;
     }
 
-    .ssllabs-table td[data-label="Domain / Result"] {
+    .ssllabs-table td[data-label="Domain"],
+    .ssllabs-table td[data-label="Rating"] {
         grid-column: 1 / -1;
     }
 
@@ -2570,7 +2576,7 @@ body.app-body--menu-open .app-sidebar {
     }
 
     .ssllabs-table .ssllabs-site-cell::before,
-    .ssllabs-table td[data-label="Domain / Result"]::before {
+    .ssllabs-table td[data-label="Domain"]::before {
         display: none;
     }
     .ssllabs-mobile-site {
@@ -2589,6 +2595,9 @@ body.app-body--menu-open .app-sidebar {
     .ssllabs-schedule-form__next-run {
         flex-basis: 100%;
         white-space: normal;
+    }
+    .ssllabs-schedule-form__next-label {
+        display: inline;
     }
 }
 
@@ -3768,17 +3777,15 @@ body.app-body--menu-open .app-sidebar {
         margin-bottom: 0;
     }
 
-    .ssllabs-table td {
+    .ssllabs-table :is(td, tbody th) {
         padding: 0;
         border-bottom: 0;
     }
-
     /* Site name is the card heading; no label needed */
-    .ssllabs-table td[data-label="Site"]::before {
+    .ssllabs-table [data-label="Site"]::before {
         display: none;
     }
-
-    .ssllabs-table td[data-label="Site"] .site-row-title .fw-semibold {
+    .ssllabs-table [data-label="Site"] .site-row-title .fw-semibold {
         font-size: 1rem;
     }
 

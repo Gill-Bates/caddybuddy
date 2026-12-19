@@ -55,15 +55,17 @@
                         </div>
                     </div>
                 </div>
-                <div class="ssllabs-filterbar">
+                <div class="ssllabs-filterbar d-flex flex-wrap align-items-center gap-2">
                     <div class="ssllabs-filterbar__search">
+                        <label class="visually-hidden" for="ssllabs-search-input">Search domains</label>
                         <input id="ssllabs-search-input" type="search" class="form-control form-control-sm"
-                            placeholder="Search domains..." autocomplete="off" aria-label="Search domains"
+                            placeholder="Search domains..." autocomplete="off"
                             autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="search"
-                            data-ssllabs-search>
+                            enterkeyhint="search" data-ssllabs-search>
                     </div>
                     <div>
-                        <select id="ssllabs-grade-filter" class="form-select form-select-sm" aria-label="Rating filter"
+                        <label class="visually-hidden" for="ssllabs-grade-filter">Filter by rating</label>
+                        <select id="ssllabs-grade-filter" class="form-select form-select-sm w-auto"
                             data-ssllabs-grade-filter>
                             <option value="">All ratings</option>
                             <option value="a+">A+</option>
@@ -79,39 +81,44 @@
                             <option value="failed">Failed/Error</option>
                         </select>
                     </div>
-                    <div class="ssllabs-filterbar__quick-filters" role="group" aria-label="Quick filters">
-                        <button type="button" class="ssllabs-quick-filter is-active" data-ssllabs-filter-preset="all">
-                            All <span data-ssllabs-preset-count="all">{{ counts.visible_cards }}</span>
-                        </button>
-                        <button type="button" class="ssllabs-quick-filter" data-ssllabs-filter-preset="issues">
-                            Issues <span data-ssllabs-preset-count="issues">{{ counts.issues }}</span>
-                        </button>
-                        <button type="button" class="ssllabs-quick-filter" data-ssllabs-filter-preset="not-scanned">
-                            Not scanned <span data-ssllabs-preset-count="not-scanned">{{ counts.not_scanned }}</span>
+                    <div class="d-flex flex-wrap align-items-center gap-2 ms-lg-auto">
+                        <div class="ssllabs-filterbar__quick-filters" role="group" aria-label="Quick filters">
+                            <button type="button" class="ssllabs-quick-filter is-active" aria-pressed="true" data-ssllabs-filter-preset="all">
+                                All <span data-ssllabs-preset-count="all">{{ counts.visible_cards }}</span>
+                            </button>
+                            <button type="button" class="ssllabs-quick-filter" aria-pressed="false" data-ssllabs-filter-preset="issues">
+                                Issues <span data-ssllabs-preset-count="issues">{{ counts.issues }}</span>
+                            </button>
+                            <button type="button" class="ssllabs-quick-filter" aria-pressed="false" data-ssllabs-filter-preset="not-scanned">
+                                Not scanned <span data-ssllabs-preset-count="not-scanned">{{ counts.not_scanned }}</span>
+                            </button>
+                        </div>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-ssllabs-clear-filters disabled>
+                            Clear
                         </button>
                     </div>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" data-ssllabs-clear-filters disabled>
-                        Clear
-                    </button>
                 </div>
                 <p class="ssllabs-endpoint-key" id="ssllabs-endpoint-key">Each chip shows an endpoint address and its grade.
-                    <span aria-hidden="true">&#10003;</span> means the endpoint matches the overall grade.</p>
+                    <span aria-hidden="true">&#10003;</span> means the endpoint matches the overall grade.
+                    The dot next to a site shows whether the site is enabled in Caddy; it is not a scan result.</p>
                 <div class="ssllabs-scrollbox">
                     <div class="table-responsive ssllabs-table-wrap">
-                        <table class="table table--management align-middle mb-0 ssllabs-table">
+                        <table class="table table--management table-hover align-middle mb-0 ssllabs-table">
                             <caption class="visually-hidden">SSL Labs scan results grouped by configured site and domain.</caption>
                             <colgroup>
                                 <col class="ssllabs-table__site-col">
+                                <col class="ssllabs-table__domain-col">
                                 <col class="ssllabs-table__result-col">
                                 <col class="ssllabs-table__scheduler-col">
                                 <col class="ssllabs-table__actions-col">
                             </colgroup>
                             <thead>
                                 <tr>
-                                    <th>Site</th>
-                                    <th>Domain / Result</th>
-                                    <th>Schedule</th>
-                                    <th class="text-end">Actions</th>
+                                    <th scope="col">Site</th>
+                                    <th scope="col">Domain</th>
+                                    <th scope="col">Rating</th>
+                                    <th scope="col">Schedule / next run</th>
+                                    <th scope="col" class="text-end text-nowrap">Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -134,17 +141,18 @@
                                 {% endif %}
                                 <tr data-ssllabs-site-row data-ssllabs-site-group="{{ site_row.site.id }}" {% if loop.last and not site_loop.last %}data-ssllabs-site-group-end{% endif %}>
                                     {% if loop.first %}
-                                    <td data-label="Site" rowspan="{{ site_row.domains | length }}" class="ssllabs-site-cell" data-ssllabs-site-cell="{{ site_row.site.id }}">
+                                    <th scope="row" data-label="Site" rowspan="{{ site_row.domains | length }}" class="ssllabs-site-cell" data-ssllabs-site-cell="{{ site_row.site.id }}">
                                         <div class="site-row-title">
                                             <span
                                                 class="status-dot site-status-dot {% if site_row.site.enabled %}status-dot--online{% else %}status-dot--offline{% endif %}"
+                                                title="Caddy site status: {% if site_row.site.enabled %}enabled{% else %}disabled{% endif %}"
                                                 aria-hidden="true"></span>
                                             <div class="fw-semibold">{{ site_row.site.site_name }}</div>
-                                            <span class="visually-hidden">{% if site_row.site.enabled %}Enabled{% else %}Disabled{% endif %}</span>
+                                            <span class="visually-hidden">Caddy site {% if site_row.site.enabled %}enabled{% else %}disabled{% endif %}</span>
                                         </div>
-                                    </td>
+                                    </th>
                                     {% endif %}
-                                    <td data-label="Domain / Result">
+                                    <td data-label="Domain">
                                         {% if not loop.first %}<p class="ssllabs-mobile-site">{{ site_row.site.site_name }}</p>{% endif %}
                                         <div class="ssllabs-domain-card" data-ssllabs-filter-card
                                             role="group" aria-label="SSL Labs results for {{ row.target.host }}"
@@ -152,33 +160,24 @@
                                             data-ssllabs-search="{{ (site_row.site.site_name ~ ' ' ~ site_row.site.domain ~ ' ' ~ row.target.host) | lower }}">
                                             <div class="ssllabs-domain-card__main">
                                                 <span class="ssllabs-domain-card__host">{{ row.target.host }}</span>
-                                                {% if row.scan and row.scan.grade %}
-                                                <span class="badge {{ row.grade_badge_class }} ssllabs-result__grade">{{ row.scan.grade }}</span>
-                                                {% endif %}
-                                                {% if row.scan and row.scan.grade and (row.scan.status or '') | lower == 'ready' %}
-                                                {% elif row.scan %}
-                                                <span class="status-pill {{ row.badge_class }} ssllabs-result__status-badge">{{ scan_status }}</span>
-                                                {% else %}
-                                                <span class="status-pill ssllabs-result__status-badge ssllabs-result__status-badge--not-scanned">Not scanned</span>
-                                                {% endif %}
-                                                {% if row.endpoints %}
-                                                <div class="ssllabs-result__endpoints">
-                                                    {% for ep in row.endpoints %}
-                                                    <span class="ssllabs-endpoint-chip">
-                                                        <span class="ssllabs-endpoint-chip__label">{{ ep.ip_version }}</span>
-                                                        <span class="ssllabs-endpoint-chip__ip">{{ ep.ip }}</span>
-                                                        {% if endpoint_display.has_difference or not row.scan or not row.scan.grade %}
-                                                        <span class="badge {{ ep.badge_class }} ssllabs-endpoint-chip__grade">{{ ep.grade or 'N/A' }}</span>
-                                                        {% else %}
-                                                        <span class="ssllabs-endpoint-chip__check" role="img" aria-label="Matches overall grade">&#10003;</span>
-                                                        {% endif %}
-                                                    </span>
-                                                    {% endfor %}
-                                                </div>
-                                                {% elif row.scan and row.scan.endpoint_count is not none %}
-                                                <span class="ssllabs-domain-card__muted" data-ui-lint-dynamic>{{ row.scan.endpoint_count }} endpoint{% if row.scan.endpoint_count != 1 %}s{% endif %}</span>
-                                                {% endif %}
                                             </div>
+                                            {% if row.endpoints %}
+                                            <div class="ssllabs-result__endpoints">
+                                                {% for ep in row.endpoints %}
+                                                <span class="ssllabs-endpoint-chip">
+                                                    <span class="ssllabs-endpoint-chip__label">{{ ep.ip_version }}</span>
+                                                    <span class="ssllabs-endpoint-chip__ip">{{ ep.ip }}</span>
+                                                    {% if endpoint_display.has_difference or not row.scan or not row.scan.grade %}
+                                                    <span class="badge {{ ep.badge_class }} ssllabs-endpoint-chip__grade">{{ ep.grade or 'N/A' }}</span>
+                                                    {% else %}
+                                                    <span class="ssllabs-endpoint-chip__check" role="img" aria-label="Matches overall grade">&#10003;</span>
+                                                    {% endif %}
+                                                </span>
+                                                {% endfor %}
+                                            </div>
+                                            {% elif row.scan and row.scan.endpoint_count is not none %}
+                                            <span class="ssllabs-domain-card__muted" data-ui-lint-dynamic>{{ row.scan.endpoint_count }} endpoint{% if row.scan.endpoint_count != 1 %}s{% endif %}</span>
+                                            {% endif %}
                                             {% if row.host_error or (row.scan and row.scan.error_message) %}
                                             <div class="ssllabs-domain-card__details">
                                                 {% if row.host_error %}
@@ -188,6 +187,19 @@
                                                 <div class="ssllabs-result__error" data-ui-lint-dynamic>{{ row.scan.error_message }}</div>
                                                 {% endif %}
                                             </div>
+                                            {% endif %}
+                                        </div>
+                                    </td>
+                                    <td data-label="Rating" class="ssllabs-rating-cell text-nowrap">
+                                        <div class="ssllabs-rating">
+                                            {% if row.scan and row.scan.grade %}
+                                            <span class="badge {{ row.grade_badge_class }} ssllabs-result__grade">{{ row.scan.grade }}</span>
+                                            {% endif %}
+                                            {% if row.scan and row.scan.grade and (row.scan.status or '') | lower == 'ready' %}
+                                            {% elif row.scan %}
+                                            <span class="status-pill {{ row.badge_class }} ssllabs-result__status-badge">{{ scan_status }}</span>
+                                            {% else %}
+                                            <span class="status-pill ssllabs-result__status-badge ssllabs-result__status-badge--not-scanned">Not scanned</span>
                                             {% endif %}
                                         </div>
                                     </td>
@@ -209,14 +221,18 @@
                                                     <option value="monthly" {% if row.target.schedule_frequency == "monthly" %}selected{% endif %}>Monthly</option>
                                                 </select>
                                                 {% if row.target.next_scheduled_at %}
-                                                <time id="{{ schedule_next_run_id }}" class="ssllabs-schedule-form__next-run"
-                                                    datetime="{{ row.target.next_scheduled_at.isoformat() }}" data-ui-lint-dynamic>Next run {{
+                                                <time id="{{ schedule_next_run_id }}" class="ssllabs-schedule-form__next-run font-monospace text-nowrap"
+                                                    datetime="{{ row.target.next_scheduled_at.isoformat() }}" data-ui-lint-dynamic><span
+                                                        class="ssllabs-schedule-form__next-label">Next run </span>{{
                                                     row.target.next_scheduled_at|datetimeformat }}</time>
+                                                {% else %}
+                                                <span class="ssllabs-schedule-form__next-run ssllabs-schedule-form__next-run--empty">&mdash;<span
+                                                        class="visually-hidden"> No run scheduled</span></span>
                                                 {% endif %}
                                             </div>
                                         </form>
                                     </td>
-                                    <td data-label="Actions" class="ssllabs-actions-cell">
+                                    <td data-label="Actions" class="ssllabs-actions-cell text-end text-nowrap">
                                         <div class="ssllabs-domain-card__quick-actions">
                                             {% if row.scan_report_available %}
                                             <a href="https://www.ssllabs.com/ssltest/analyze.html?d={{ row.target.host | urlencode }}"
@@ -275,7 +291,7 @@
                                 {% endfor %}
                                 {% else %}
                                 <tr>
-                                    <td colspan="4" class="text-center text-body-secondary py-4">
+                                    <td colspan="5" class="text-center text-body-secondary py-4">
                                         No site domains available yet. Create a site first.
                                     </td>
                                 </tr>
@@ -284,7 +300,8 @@
                         </table>
                     </div>
                     <div class="ssllabs-filter-empty text-center text-body-secondary py-3" data-ssllabs-empty hidden>
-                        No domains match the current filter.
+                        <p class="mb-2">No domains match the current filter.</p>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" data-ssllabs-clear-filters>Clear</button>
                     </div>
                 </div>
             </div>
