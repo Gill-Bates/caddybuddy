@@ -15,6 +15,7 @@ from app.utils.caddyfile import (
     build_domain_site_preview,
     build_generated_site_block,
     build_maintenance_site_block,
+    caddy_syntax_text,
     directives_have_import,
     directives_have_log_block,
     directives_have_security_header_block,
@@ -95,6 +96,25 @@ class CaddyfileUtilsTests(unittest.TestCase):
         )
 
         self.assertIn("Custom directive 'import' is not allowed.", result.errors)
+
+    def test_prepare_domain_directives_rejects_import_in_every_managed_block(self) -> None:
+        empty = dict.fromkeys(
+            (
+                "reverse_proxy_options", "encode_directives", "header_directives", "request_body_directives",
+                "log_directives", "tls_directives", "basic_auth_directives", "custom_directives",
+            )
+        )
+        for field in (
+            "reverse_proxy_options", "header_directives", "request_body_directives",
+            "log_directives", "tls_directives", "basic_auth_directives",
+        ):
+            with self.subTest(field=field):
+                result = prepare_domain_directives(**{**empty, field: "import secret"}, upstream="app:80")
+                self.assertTrue(any("'import'" in error for error in result.errors), result.errors)
+
+    def test_caddy_syntax_text_treats_backtick_tokens_as_raw_strings(self) -> None:
+        self.assertEqual(caddy_syntax_text("respond `color: #fff {` 200 # note"), 'respond "" 200')
+        self.assertTrue(_has_roughly_balanced_braces('respond `{"ok": true}}` 200'))
 
     def test_extract_upstream_from_directives_ignores_multi_upstream_block(self) -> None:
         self.assertIsNone(
@@ -348,6 +368,7 @@ class SmartImportHelpersTests(unittest.TestCase):
         )
 
         self.assertEqual(snippets, frozenset({"cf_dns"}))
+        self.assertEqual(tls_snippet_names("(inline_dns) { tls { dns cf } }"), frozenset({"inline_dns"}))
         self.assertIn("    import cf_dns\n", block)
         self.assertNotIn("proxy_app", block)
 

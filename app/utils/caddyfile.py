@@ -158,7 +158,7 @@ def _is_comment_or_empty(value: str) -> bool:
 
 
 def _strip_caddy_comment(line: str) -> str:
-    in_quote = False
+    quote: str | None = None
     escaped = False
     result: list[str] = []
     for character in line:
@@ -166,21 +166,22 @@ def _strip_caddy_comment(line: str) -> str:
             result.append(character)
             escaped = False
             continue
-        if character == "\\" and in_quote:
+        # Backtick tokens are raw strings in Caddy, so only double quotes honor escapes.
+        if character == "\\" and quote == '"':
             result.append(character)
             escaped = True
             continue
-        if character == '"':
-            in_quote = not in_quote
+        if character in '"`' and quote in (None, character):
+            quote = None if quote else character
             result.append(character)
             continue
-        if character == "#" and not in_quote:
+        if character == "#" and quote is None:
             break
         result.append(character)
     return "".join(result).rstrip()
 
 
-_QUOTED_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_QUOTED_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|`[^`]*`')
 
 
 def caddy_syntax_text(line: str) -> str:
@@ -268,6 +269,19 @@ def _split_top_level_directives(directives: str) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
+def _keep_import_token(match: re.Match[str]) -> str:
+    # Conservatively treat a token quoted as exactly "import" like the bare directive.
+    return "import" if match.group(0)[1:-1] == "import" else '""'
+
+
+def _contains_import_directive(raw_value: str) -> bool:
+    syntax = "\n".join(
+        _QUOTED_TOKEN_RE.sub(_keep_import_token, _strip_caddy_comment(line))
+        for line in raw_value.splitlines()
+    )
+    return _NESTED_IMPORT_RE.search(syntax) is not None
+
+
 def _validate_custom_directives(raw_value: str | None) -> list[str]:
     normalized = normalize_caddy_directives(raw_value or "")
     if not normalized:
@@ -276,7 +290,7 @@ def _validate_custom_directives(raw_value: str | None) -> list[str]:
     errors: list[str] = []
 
     # Check for import directive anywhere (including nested blocks)
-    if _NESTED_IMPORT_RE.search(normalized):
+    if _contains_import_directive(normalized):
         errors.append("Custom directive 'import' is not allowed.")
         return errors
 
@@ -403,6 +417,8 @@ def prepare_domain_directives(
         ("TLS block", "tls", normalized_tls_directives),
         ("Basic auth block", "basic_auth", normalized_basic_auth_directives),
     ):
+        if _contains_import_directive(raw_value):
+            errors.append(f"{label} must not use the 'import' directive.")
         error = _validate_block_body(label, directive_name, raw_value)
         if error is not None:
             errors.append(error)
@@ -735,9 +751,9 @@ def tls_snippet_names(caddyfile: str) -> frozenset[str]:
     """Return the names of snippets in ``caddyfile`` that contain a ``tls`` directive."""
     names: set[str] = set()
     for snippet in parse_caddyfile(caddyfile).snippets:
-        header, _newline, body = snippet.partition("\n")
-        match = _SNIPPET_HEADER_RE.match(header.strip())
-        if match is not None and _TLS_DIRECTIVE_RE.search(body):
+        header, body = _split_block_header_and_body(_strip_caddy_comments(snippet))
+        match = _SNIPPET_HEADER_RE.match(header)
+        if match is not None and body and _TLS_DIRECTIVE_RE.search(body):
             names.add(match.group(1))
     return frozenset(names)
 
@@ -828,7 +844,7 @@ def _extract_domain_from_label(label: str) -> str:
     """Extract clean domain names from a site label."""
     domains = []
     for part in label.split(","):
-        part = part.strip()
+        part = part.strip().lower()
         if part.startswith("http://"):
             part = part[7:]
         elif part.startswith("https://"):
@@ -836,7 +852,7 @@ def _extract_domain_from_label(label: str) -> str:
         if ":" in part:
             part = part.split(":")[0]
         if part:
-            domains.append(part.lower())
+            domains.append(part)
     return ", ".join(domains)
 
 
@@ -867,14 +883,13 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
         if "{" in stripped:
             header_end = stripped.find("{")
             header = stripped[:header_end].strip()
-            inline_remainder = stripped[header_end + 1:].strip()
 
             block_lines = [line]
             syntax = caddy_syntax_text(stripped)
             depth = syntax.count("{") - syntax.count("}")
 
             if depth == 0 and "}" in syntax:
-                body = inline_remainder.rstrip("}").strip()
+                body = _strip_caddy_comment(stripped).partition("{")[2].rpartition("}")[0].strip()
             else:
                 i += 1
                 while i < len(lines) and depth > 0:
@@ -917,6 +932,8 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
 # The Caddy admin endpoint and ACME email are owned by CaddyBuddy settings, not the
 # stored baseline, so any baseline-level admin/email lines are stripped and replaced.
 _MANAGED_GLOBAL_DIRECTIVE_RE = re.compile(r"^\s*(?:admin|email)\b")
+# A bare "{" opens the global block; "{$ENV} {" is a site label built from a placeholder.
+_GLOBAL_BLOCK_OPEN_RE = re.compile(r"^\{(?:\s|$)")
 
 
 def inject_global_options(baseline: str, *, admin: str | None, email: str | None) -> str:
@@ -943,10 +960,10 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
     depth = 0
     open_idx: int | None = None
     for idx, line in enumerate(lines):
-        if depth == 0 and line.strip() == "{":
+        line_syntax = caddy_syntax_text(line)
+        if depth == 0 and _GLOBAL_BLOCK_OPEN_RE.match(line_syntax):
             open_idx = idx
             break
-        line_syntax = caddy_syntax_text(line)
         depth += line_syntax.count("{") - line_syntax.count("}")
         depth = max(depth, 0)
 
@@ -954,6 +971,16 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
         block = "\n".join(["{", *managed, "}"])
         rest = baseline.strip()
         return f"{block}\n\n{rest}".strip() if rest else block
+
+    opening = _strip_caddy_comment(lines[open_idx]).strip()
+    if opening != "{":
+        opening_syntax = caddy_syntax_text(opening)
+        _header, inline_body = _split_block_header_and_body(opening)
+        if inline_body is not None and opening_syntax.count("{") == opening_syntax.count("}"):
+            expanded = ["{", *(f"    {line}" for line in inline_body.splitlines()), "}"]
+        else:
+            expanded = ["{", f"    {opening[1:].strip()}"]
+        lines[open_idx:open_idx + 1] = expanded
 
     # Find the matching closing brace for the global block.
     depth = 0
@@ -965,11 +992,19 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
             close_idx = idx
             break
 
-    body = [
-        line
-        for line in lines[open_idx + 1:close_idx]
-        if not _MANAGED_GLOBAL_DIRECTIVE_RE.match(line)
-    ]
+    # Only top-level options are managed; a nested "email" (e.g. in cert_issuer) stays.
+    body: list[str] = []
+    depth = 0
+    skipping = False
+    for line in lines[open_idx + 1:close_idx]:
+        line_syntax = caddy_syntax_text(line)
+        if depth == 0 and _MANAGED_GLOBAL_DIRECTIVE_RE.match(line_syntax):
+            skipping = True
+        depth = max(depth + line_syntax.count("{") - line_syntax.count("}"), 0)
+        if skipping:
+            skipping = depth > 0
+            continue
+        body.append(line)
 
     new_lines = lines[: open_idx + 1] + managed + body + lines[close_idx:]
     return "\n".join(new_lines).strip()

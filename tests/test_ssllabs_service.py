@@ -41,6 +41,7 @@ from app.services.ssllabs import (
     resolve_history_range,
 )
 from app.utils.ssllabs import (
+    extract_endpoint_details,
     grade_to_rank,
     next_schedule_time,
     parse_ssllabs_schedule_control,
@@ -396,6 +397,15 @@ class SslLabsHostValidationTests(unittest.TestCase):
 
     def test_status_badge_class_prefers_failure_status_over_stale_grade(self) -> None:
         self.assertEqual(status_badge_class("failed", "A+"), "status-pill--offline")
+        self.assertEqual(status_badge_class(" ready ", " A+ "), "status-pill--online")
+
+    def test_extract_endpoint_details_ignores_non_string_fields(self) -> None:
+        details = extract_endpoint_details(
+            {"endpoints": [{"ipAddress": None, "grade": None, "gradeTrustIgnored": "B", "statusMessage": 5}]}
+        )
+        self.assertEqual(details[0]["ip"], "")
+        self.assertEqual(details[0]["grade"], "B")
+        self.assertEqual(details[0]["status"], "")
 
     def test_schedule_control_accepts_monthly(self) -> None:
         self.assertEqual(parse_ssllabs_schedule_control("monthly"), "monthly")

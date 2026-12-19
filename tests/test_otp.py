@@ -50,6 +50,11 @@ class OtpUtilityTests(unittest.TestCase):
         self.assertFalse(used_again)
         self.assertEqual(len(remaining), len(stored) - 67)
 
+    def test_recovery_code_tolerates_stored_json_that_is_not_a_list(self) -> None:
+        for stored in ("null", "123", '"abc"'):
+            with self.subTest(stored=stored):
+                self.assertEqual(consume_recovery_code("0123456789abcdef", stored, key=b"k"), (False, "[]"))
+
 
 if __name__ == "__main__":
     unittest.main()

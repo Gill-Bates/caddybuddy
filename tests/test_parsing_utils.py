@@ -37,6 +37,11 @@ class ParsingUtilsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "maximum nesting depth of 32"):
             parse_json_object(deeply_nested, "payload")
 
+    def test_parse_json_object_rejects_nesting_beyond_the_parser_stack(self) -> None:
+        for payload in ('{"a":' * 40_000 + "1" + "}" * 40_000, "[" * 100_000 + "]" * 100_000):
+            with self.subTest(prefix=payload[:5]), self.assertRaisesRegex(ValueError, "maximum nesting depth"):
+                parse_json_object(payload, "payload")
+
     def test_parse_json_object_rejects_invalid_json(self) -> None:
         with self.assertRaisesRegex(ValueError, "payload must be valid JSON"):
             parse_json_object("{", "payload")

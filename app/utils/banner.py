@@ -112,27 +112,33 @@ def print_banner_once() -> None:
         return
 
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        content = os.read(fd, 64).decode("utf-8", errors="ignore").strip()
-        stored_process_tree_id, _, stored_timestamp_text = content.partition(":")
-
-        try:
-            stored_timestamp = float(stored_timestamp_text) if stored_timestamp_text else 0.0
-        except ValueError:
-            stored_timestamp = 0.0
-
-        now = time.time()
-        if (
-            stored_process_tree_id == process_tree_id
-            and (now - stored_timestamp) < _BANNER_DEDUP_WINDOW_SECONDS
-        ):
+        # A lock file pre-created by another user in a shared temp dir could be held forever.
+        if os.fstat(fd).st_uid != os.getuid():
+            print_banner()
             return
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            content = os.read(fd, 64).decode("utf-8", errors="ignore").strip()
+            stored_process_tree_id, _, stored_timestamp_text = content.partition(":")
 
-        print_banner()
+            try:
+                stored_timestamp = float(stored_timestamp_text) if stored_timestamp_text else 0.0
+            except ValueError:
+                stored_timestamp = 0.0
 
-        os.lseek(fd, 0, os.SEEK_SET)
-        os.ftruncate(fd, 0)
-        os.write(fd, f"{process_tree_id}:{now}".encode())
+            now = time.time()
+            if (
+                stored_process_tree_id == process_tree_id
+                and (now - stored_timestamp) < _BANNER_DEDUP_WINDOW_SECONDS
+            ):
+                return
+
+            print_banner()
+
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{process_tree_id}:{now}".encode())
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
-        fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)

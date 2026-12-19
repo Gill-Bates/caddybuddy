@@ -71,6 +71,16 @@ class HiddenCaptchaTests(unittest.TestCase):
                 )
                 self.assertEqual(outcome, expected)
 
+    def test_minimum_age_is_not_undercut_by_timestamp_rounding(self) -> None:
+        with patch("app.utils.hidden_captcha.time", return_value=self.issued_at + 0.9):
+            token = issue_captcha_token(self.secret_key)
+
+        outcome = verify_captcha_token(
+            token=token, honeypot="", secret_key=self.secret_key, now=self.issued_at + 1.1
+        )
+
+        self.assertEqual(outcome, CaptchaOutcome.TOO_FAST)
+
 
 if __name__ == "__main__":
     unittest.main()

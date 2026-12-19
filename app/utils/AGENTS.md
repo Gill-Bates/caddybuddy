@@ -4,7 +4,7 @@
 # utils
 
 ## Purpose
-Stateless helper modules with no dependency on the database or FastAPI request context — pure(ish) functions consumed by `services/`, `repositories/`, and `routers/`.
+Stateless helper modules with no dependency on the database and, apart from `security_logging.py`, none on the FastAPI request context — pure(ish) functions consumed by `services/`, `repositories/`, and `routers/`.
 
 ## Key Files
 | File | Description |
@@ -26,7 +26,7 @@ Stateless helper modules with no dependency on the database or FastAPI request c
 ### Working In This Directory
 - `admin_targets.py` is a security boundary (SSRF prevention for the Caddy Admin API) — changes here need extra scrutiny and should keep the validator and the actual HTTP client in agreement about what's allowed.
 - `security_logging.py` exists specifically to prevent log injection — use it for any new security-relevant log line rather than ad hoc `logging.info(f"...")` calls with untrusted data.
-- Modules here should stay dependency-light (no DB session, no `Request` object) so they remain easy to unit test in isolation.
+- Modules here should stay dependency-light (no DB session, no `Request` object) so they remain easy to unit test in isolation. `security_logging.py` is the one exception: it reads the client IP from a FastAPI `Request`.
 
 ### Testing Requirements
 - See `tests/test_caddyfile_utils.py`, `test_caddyfile_parser.py`, `test_admin_targets.py`, `test_hidden_captcha.py`, `test_security_logging.py`, `test_otp.py`, `test_parsing_utils.py`, `test_version_source.py`.

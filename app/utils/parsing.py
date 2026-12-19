@@ -53,6 +53,8 @@ def parse_json_object(raw_value: str, field_name: str) -> dict[str, Any]:
         parsed = json.loads(raw_value)
     except json.JSONDecodeError as exc:
         raise ValueError(f"{field_name} must be valid JSON.") from exc
+    except RecursionError as exc:
+        raise ValueError(f"{field_name} exceeds the maximum nesting depth of {_MAX_JSON_DEPTH}.") from exc
     if not isinstance(parsed, dict):
         raise ValueError(f"{field_name} must be a JSON object.")  # noqa: TRY004 -- content validation, tests assert ValueError
     _validate_json_depth(parsed, max_depth=_MAX_JSON_DEPTH)

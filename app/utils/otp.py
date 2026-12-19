@@ -89,6 +89,8 @@ def consume_recovery_code(candidate: str, stored_json: str | None, *, key: bytes
         stored = json.loads(stored_json or "[]")
     except (TypeError, json.JSONDecodeError):
         stored = []
+    if not isinstance(stored, list):
+        stored = []
     stored_hashes = [item for item in stored if isinstance(item, str) and _RECOVERY_HASH_RE.fullmatch(item)]
     normalized = candidate.strip().lower()
     if _RECOVERY_CODE_RE.fullmatch(normalized) is None:

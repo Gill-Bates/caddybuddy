@@ -193,6 +193,11 @@ encode gzip
 """)
         assert errors == []
 
+    def test_ignores_import_in_comments_and_string_literals(self) -> None:
+        from app.utils.caddyfile import _validate_custom_directives
+
+        assert _validate_custom_directives('# import foo\nrespond "{ import }" 200') == []
+
     def test_allows_empty_directives(self) -> None:
         from app.utils.caddyfile import _validate_custom_directives
 
@@ -255,3 +260,37 @@ class TestInjectGlobalOptions:
         # The site block's literal string must survive untouched.
         assert 'respond "admin email here"' in result
         assert "admin 10.30.0.1:2019" in result
+
+    def test_replaces_only_top_level_options_of_the_global_block(self) -> None:
+        from app.utils.caddyfile import inject_global_options
+
+        baseline = (
+            "{ # global\n    admin :2019 {\n        origins localhost\n    }\n"
+            "    cert_issuer acme {\n        email keep@x.com\n    }\n    email old@x.com\n}"
+        )
+        result = inject_global_options(baseline, admin="10.30.0.1:2019", email="a@b.com")
+
+        assert result.startswith("{ # global\n    admin 10.30.0.1:2019\n    email a@b.com\n")
+        assert "origins" not in result
+        assert "old@x.com" not in result
+        assert "email keep@x.com" in result
+
+    def test_expands_a_single_line_global_block(self) -> None:
+        from app.utils.caddyfile import inject_global_options
+
+        result = inject_global_options("{ admin off }\n\nexample.com {\n    respond ok\n}", admin="10.30.0.1:2019", email=None)
+
+        assert result.startswith("{\n    admin 10.30.0.1:2019\n}\n\nexample.com {")
+        assert result.count("{") == 2
+
+
+class TestSingleLineSiteBlocks:
+    def test_keeps_nested_braces_and_drops_trailing_comment(self) -> None:
+        result = parse_caddyfile('a.example.com { handle /a { respond "ok" }}\nb.example.com { respond "x" } # note')
+
+        assert result.sites == [("a.example.com", 'handle /a { respond "ok" }'), ("b.example.com", 'respond "x"')]
+
+    def test_normalizes_uppercase_scheme_in_site_label(self) -> None:
+        from app.utils.caddyfile import _extract_domain_from_label
+
+        assert _extract_domain_from_label("HTTP://Example.COM:8080") == "example.com"
