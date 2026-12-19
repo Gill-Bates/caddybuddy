@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from sqlite3 import Error as SqliteError
 
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.datastructures import FormData
 
+from app.database.session import DbSession
 from app.dependencies.web import (
     get_session_user,
     push_flash,
@@ -31,7 +31,7 @@ _MAX_FORM_BODY_BYTES = 2 * 1024 * 1024
 _CHECKBOX_TRUE_VALUES = frozenset({"1", "true", "on", "yes"})
 
 
-async def require_onboarding_completed(session: AsyncSession) -> Response | None:
+async def require_onboarding_completed(session: DbSession) -> Response | None:
     """Return a redirect to /onboarding when the wizard has not been completed, else None."""
     state = await get_onboarding_state(session)
     if state.status != "completed":
@@ -39,7 +39,7 @@ async def require_onboarding_completed(session: AsyncSession) -> Response | None
     return None
 
 
-async def require_user(request: Request, session: AsyncSession) -> User | None:
+async def require_user(request: Request, session: DbSession) -> User | None:
     """Return the current user, or None if not authenticated.
 
     UI routes use this instead of ``app.dependencies.web.require_api_user`` so an
@@ -48,7 +48,7 @@ async def require_user(request: Request, session: AsyncSession) -> User | None:
     return await get_session_user(request, session)
 
 
-async def require_admin(request: Request, session: AsyncSession) -> User | None:
+async def require_admin(request: Request, session: DbSession) -> User | None:
     """Return the current user if admin, else None (with flash)."""
     current_user = await require_user(request, session)
     if current_user is None:
@@ -61,7 +61,7 @@ async def require_admin(request: Request, session: AsyncSession) -> User | None:
 
 async def admin_or_denial(
     request: Request,
-    session: AsyncSession,
+    session: DbSession,
     *,
     json_response: bool = False,
 ) -> User | Response:
@@ -124,7 +124,7 @@ def parse_checkbox(value: object) -> bool:
 
 
 async def commit_and_flash(
-    session: AsyncSession,
+    session: DbSession,
     request: Request,
     *,
     flashes: Sequence[tuple[str, str]] = (),
@@ -132,12 +132,12 @@ async def commit_and_flash(
     """Commit the current transaction and push flash messages."""
     try:
         await session.commit()
-    except SQLAlchemyError:
+    except SqliteError:
         logger.exception("Failed to commit current transaction")
         if getattr(session, "is_active", False):
             try:
                 await session.rollback()
-            except SQLAlchemyError:
+            except SqliteError:
                 logger.exception("Failed to roll back current transaction")
         raise
     for category, message in flashes:

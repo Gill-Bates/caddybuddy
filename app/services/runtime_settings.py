@@ -15,8 +15,8 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import nh3
-from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.database.session import DbSession
 from app.repositories.app_settings import DEFAULTS, app_settings_repository
 from app.utils.admin_targets import validate_admin_host
 
@@ -206,7 +206,7 @@ def normalize_caddyfile_path(raw_path: str) -> str:
     return str(resolved)
 
 
-async def get_caddy_config(session: AsyncSession) -> CaddyConfig:
+async def get_caddy_config(session: DbSession) -> CaddyConfig:
     """Load and validate Caddy configuration from persisted runtime settings."""
     settings = await app_settings_repository.get_all(session)
 
@@ -219,17 +219,17 @@ async def get_caddy_config(session: AsyncSession) -> CaddyConfig:
     return CaddyConfig(admin_url=admin_url, caddyfile_path=caddyfile_path)
 
 
-async def set_caddy_api_url(session: AsyncSession, url: str) -> None:
+async def set_caddy_api_url(session: DbSession, url: str) -> None:
     """Stage a normalized Caddy API URL update in the current transaction."""
     await app_settings_repository.set(session, "caddy_api_url", normalize_caddy_api_url(url))
 
 
-async def set_caddyfile_path(session: AsyncSession, path: str) -> None:
+async def set_caddyfile_path(session: DbSession, path: str) -> None:
     """Stage a validated Caddyfile path update in the current transaction."""
     await app_settings_repository.set(session, "caddyfile_path", normalize_caddyfile_path(path))
 
 
-async def set_caddy_config(session: AsyncSession, *, api_url: str, caddyfile_path: str) -> None:
+async def set_caddy_config(session: DbSession, *, api_url: str, caddyfile_path: str) -> None:
     """Stage Caddy runtime setting updates in the current transaction."""
     normalized_api_url = normalize_caddy_api_url(api_url)
     normalized_caddyfile_path = normalize_caddyfile_path(caddyfile_path)
@@ -237,14 +237,14 @@ async def set_caddy_config(session: AsyncSession, *, api_url: str, caddyfile_pat
     await app_settings_repository.set(session, "caddyfile_path", normalized_caddyfile_path)
 
 
-async def get_rate_limit_enabled(session: AsyncSession) -> bool:
+async def get_rate_limit_enabled(session: DbSession) -> bool:
     """Get rate limiting enabled state from database."""
     value = await app_settings_repository.get(session, "rate_limit_enabled")
     normalized = str(value or DEFAULTS["rate_limit_enabled"]).strip().lower()
     return normalized not in {"false", "0", "no", "off"}
 
 
-async def set_rate_limit_enabled(session: AsyncSession, enabled: bool) -> None:
+async def set_rate_limit_enabled(session: DbSession, enabled: bool) -> None:
     """Update rate limiting enabled state."""
     await app_settings_repository.set(session, "rate_limit_enabled", "true" if enabled else "false")
 
@@ -261,14 +261,14 @@ def normalize_ssllabs_email(raw_email: str) -> str:
     return normalized
 
 
-async def get_ssllabs_email(session: AsyncSession) -> str | None:
+async def get_ssllabs_email(session: DbSession) -> str | None:
     """Get the persisted SSL Labs email, or None when unset."""
     value = await app_settings_repository.get(session, "ssllabs_email")
     normalized = normalize_ssllabs_email(str(value or ""))
     return normalized or None
 
 
-async def set_ssllabs_email(session: AsyncSession, email: str) -> None:
+async def set_ssllabs_email(session: DbSession, email: str) -> None:
     """Update the persisted SSL Labs email."""
     normalized = normalize_ssllabs_email(email)
     await app_settings_repository.set(session, "ssllabs_email", normalized)
@@ -280,7 +280,7 @@ SSLLABS_RETENTION_DAY_VALUES: tuple[int, ...] = (0, 7, 14, 30, 90, 180, 365)
 SSLLABS_RETENTION_DEFAULT_DAYS = 0
 
 
-async def get_ssllabs_history_retention_days(session: AsyncSession) -> int:
+async def get_ssllabs_history_retention_days(session: DbSession) -> int:
     """Get the SSL Labs rank-history retention window in days (0 = unlimited).
 
     Falls back to the default and snaps to the nearest allowed value so a malformed or
@@ -296,7 +296,7 @@ async def get_ssllabs_history_retention_days(session: AsyncSession) -> int:
     return min(SSLLABS_RETENTION_DAY_VALUES, key=lambda allowed: abs(allowed - days))
 
 
-async def set_ssllabs_history_retention_days(session: AsyncSession, days: int) -> None:
+async def set_ssllabs_history_retention_days(session: DbSession, days: int) -> None:
     """Update the SSL Labs rank-history retention window."""
     if days not in SSLLABS_RETENTION_DAY_VALUES:
         allowed = ", ".join(str(value) for value in SSLLABS_RETENTION_DAY_VALUES)
@@ -330,7 +330,7 @@ def sanitize_maintenance_page_html(raw_html: str) -> str:
     return cleaned
 
 
-async def get_maintenance_page_html(session: AsyncSession) -> str:
+async def get_maintenance_page_html(session: DbSession) -> str:
     """Get the sanitized maintenance page body shown for stopped sites."""
     value = await app_settings_repository.get(session, "maintenance_page_html")
     try:
@@ -341,7 +341,7 @@ async def get_maintenance_page_html(session: AsyncSession) -> str:
         return sanitize_maintenance_page_html(DEFAULTS["maintenance_page_html"])
 
 
-async def set_maintenance_page_html(session: AsyncSession, raw_html: str) -> str:
+async def set_maintenance_page_html(session: DbSession, raw_html: str) -> str:
     """Sanitize and persist the maintenance page body; returns the stored HTML."""
     sanitized = sanitize_maintenance_page_html(raw_html)
     await app_settings_repository.set(session, "maintenance_page_html", sanitized)

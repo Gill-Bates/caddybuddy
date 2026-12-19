@@ -30,7 +30,6 @@ from typing import Any, Self
 from urllib.parse import urlsplit
 
 from fastapi import Request
-from sqlalchemy.ext.asyncio import AsyncSession
 from webauthn import (
     generate_authentication_options,
     generate_registration_options,
@@ -48,6 +47,7 @@ from webauthn.helpers.structs import (
 )
 
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.models.entities import Passkey, User
 from app.repositories.passkeys import (
     DuplicateChallengeError,
@@ -225,7 +225,7 @@ class PasskeyService:
 
     @staticmethod
     async def _issue_challenge(
-        session: AsyncSession,
+        session: DbSession,
         *,
         challenge: bytes,
         ceremony: str,
@@ -246,7 +246,7 @@ class PasskeyService:
 
     @staticmethod
     async def _consume_challenge(
-        session: AsyncSession,
+        session: DbSession,
         *,
         challenge: str,
         ceremony: str,
@@ -265,7 +265,7 @@ class PasskeyService:
 
     async def begin_registration(
         self,
-        session: AsyncSession,
+        session: DbSession,
         request: Request,
         user: User,
     ) -> dict[str, Any]:
@@ -306,7 +306,7 @@ class PasskeyService:
 
     async def finish_registration(
         self,
-        session: AsyncSession,
+        session: DbSession,
         request: Request,
         user: User,
         *,
@@ -364,7 +364,7 @@ class PasskeyService:
 
     async def begin_authentication(
         self,
-        session: AsyncSession,
+        session: DbSession,
         request: Request,
     ) -> dict[str, Any]:
         """Return request options for a usernameless (discoverable) sign-in."""
@@ -384,7 +384,7 @@ class PasskeyService:
 
     async def finish_authentication(
         self,
-        session: AsyncSession,
+        session: DbSession,
         request: Request,
         *,
         credential: dict[str, Any],
@@ -441,12 +441,12 @@ class PasskeyService:
         logger.info("Passkey sign-in verified for username=%r", user.username)
         return user
 
-    async def list_for_user(self, session: AsyncSession, user: User) -> Sequence[Passkey]:
+    async def list_for_user(self, session: DbSession, user: User) -> Sequence[Passkey]:
         return await passkey_repository.list_for_user(session, user.id)
 
     async def delete_for_user(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         passkey_id: int,
     ) -> bool:
@@ -459,7 +459,7 @@ class PasskeyService:
             logger.info("Passkey %s removed for username=%r", passkey_id, user.username)
         return deleted
 
-    async def any_registered(self, session: AsyncSession) -> bool:
+    async def any_registered(self, session: DbSession) -> bool:
         return await passkey_repository.exists_any(session)
 
 

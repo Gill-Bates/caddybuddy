@@ -15,8 +15,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.config.limiter import limiter
 from app.config.settings import get_settings
 from tests.env_overrides import ModuleEnv
@@ -34,7 +32,6 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.database.session import get_db_session
 from app.dependencies.web import require_api_user
-from app.models.base import Base
 from app.repositories.passkeys import DuplicatePasskeyError, passkey_repository
 from app.repositories.users import user_repository
 from app.routers.passkeys import router as passkeys_router
@@ -46,6 +43,7 @@ from app.services.passkeys import (
     parse_transports,
     passkey_service,
 )
+from tests.db_support import create_test_session_factory
 
 
 def tearDownModule() -> None:
@@ -60,10 +58,7 @@ def _client_data(challenge: object) -> str:
 class PasskeyRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{Path(self._temp_dir.name) / 'passkeys.db'}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
+        self.session_factory = create_test_session_factory(Path(self._temp_dir.name) / 'passkeys.db')
         self.now = datetime.now(UTC)
         async with self.session_factory() as session:
             owner = await user_repository.create(session, username="owner", email=None, password_hash="$2b$12$" + "a" * 53)
@@ -73,7 +68,7 @@ class PasskeyRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.other_id = other.id
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def _store_challenge(self, challenge: str, *, ceremony: str, expires_in: int = 300) -> None:

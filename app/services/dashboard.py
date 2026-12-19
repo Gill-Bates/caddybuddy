@@ -18,9 +18,9 @@ from pathlib import Path
 from typing import Protocol
 
 from cryptography import x509
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.repositories.sites import site_repository
 from app.services.caddy import CaddyAdminClient, CaddyServiceError
 from app.services.certificates import (
@@ -466,7 +466,7 @@ async def get_cached_certificate_info_for_domains(
 
 
 
-async def _get_caddy_service_metrics(session: AsyncSession) -> HostServiceMetrics:
+async def _get_caddy_service_metrics(session: DbSession) -> HostServiceMetrics:
     """Read Caddy runtime status and version from the Admin API."""
     config = await get_caddy_config(session)
     settings = get_settings()
@@ -594,7 +594,7 @@ def _apply_pending_status(
         )
     return updated_results
 
-async def get_caddy_status(session: AsyncSession) -> HostServiceMetrics:
+async def get_caddy_status(session: DbSession) -> HostServiceMetrics:
     """Get current Caddy service status for API endpoint."""
     return await _get_caddy_service_metrics(session)
 
@@ -615,7 +615,7 @@ def _collect_domain_counts(sites: Iterable[SiteLike]) -> tuple[int, int]:
     return len(all_domains), len(enabled_domains)
 
 
-async def get_dashboard_shell_metrics(session: AsyncSession) -> DashboardMetrics:
+async def get_dashboard_shell_metrics(session: DbSession) -> DashboardMetrics:
     """Return cheap dashboard metrics for the initial page render.
 
     Expensive network-bound checks are intentionally deferred to the JSON API
@@ -636,7 +636,7 @@ async def get_dashboard_shell_metrics(session: AsyncSession) -> DashboardMetrics
     )
 
 
-async def get_dashboard_metrics(session: AsyncSession) -> DashboardMetrics:
+async def get_dashboard_metrics(session: DbSession) -> DashboardMetrics:
     sites = await site_repository.list_all(session)
     domain_count, enabled_domain_count = _collect_domain_counts(sites)
 

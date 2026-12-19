@@ -28,16 +28,11 @@ _SENSITIVE_QUERY_PARAM_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _NOISY_DEBUG_LOGGERS = (
-    "aiosqlite",
     "httpcore",
     "httpcore2",
     "httpx2",
     "multipart",
     "python_multipart",
-)
-_SQLALCHEMY_QUIET_LOGGERS = (
-    "sqlalchemy.engine",
-    "sqlalchemy.pool",
 )
 
 
@@ -144,12 +139,6 @@ def build_log_config(level_name: str) -> dict[str, object]:
         log_config["loggers"][logger_name] = {
             "handlers": ["default"],
             "level": normalized_level,
-            "propagate": False,
-        }
-    for logger_name in _SQLALCHEMY_QUIET_LOGGERS:
-        log_config["loggers"][logger_name] = {
-            "handlers": ["default"],
-            "level": "WARNING",
             "propagate": False,
         }
     return log_config

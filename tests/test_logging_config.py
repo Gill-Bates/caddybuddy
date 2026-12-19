@@ -99,8 +99,6 @@ class LoggingConfigTests(unittest.TestCase):
 
         self.assertEqual(config["loggers"]["httpx2"]["level"], "DEBUG")
         self.assertEqual(config["loggers"]["httpcore2"]["level"], "DEBUG")
-        self.assertEqual(config["loggers"]["sqlalchemy.engine"]["level"], "WARNING")
-        self.assertEqual(config["loggers"]["sqlalchemy.pool"]["level"], "WARNING")
         self.assertEqual(config["handlers"]["default"]["filters"], ["suppress_verbose_dependencies"])
 
     def test_suppress_verbose_dependency_filter_matches_config_intent(self) -> None:

@@ -437,7 +437,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
             session_one, session_two, session_three, session_four
         )
 
-        dispose_engine = AsyncMock()
+        dispose_database = AsyncMock()
 
         onboarding_status = SimpleNamespace(
             onboarding_required=True,
@@ -457,7 +457,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(main_module, "get_settings", return_value=settings),
             patch.object(main_module, "init_database", new=AsyncMock()),
-            patch.object(main_module, "dispose_engine", new=dispose_engine),
+            patch.object(main_module, "dispose_database", new=dispose_database),
             patch.object(main_module, "get_session_factory", return_value=session_factory),
             patch.object(main_module, "get_rate_limit_enabled", new=AsyncMock(return_value=True)),
             patch.object(main_module, "update_rate_limit_enabled"),
@@ -491,7 +491,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(onboard.await_args_list[0].args[0], session_three)
         session_three.commit.assert_awaited_once()
         session_three.rollback.assert_not_awaited()
-        dispose_engine.assert_awaited_once()
+        dispose_database.assert_awaited_once()
 
     async def test_run_caddy_startup_reconcile_commits_successful_sync(self) -> None:
         settings = SimpleNamespace(

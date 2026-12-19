@@ -34,9 +34,9 @@ GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 # Dependencies surfaced on the About page (PyPA-normalized names resolved below).
 _KEY_PACKAGES = (
-    "aiosqlite", "bcrypt", "cryptography", "fastapi", "httpx2", "itsdangerous",
+    "bcrypt", "cryptography", "fastapi", "gillbates-sqlite-toolkit", "httpx2", "itsdangerous",
     "jinja2", "markdown", "nh3", "pydantic", "pydantic-settings",
-    "python-multipart", "qrcode", "sqlalchemy", "uvicorn",
+    "python-multipart", "qrcode", "uvicorn",
 )
 
 # Allowed HTML tags/attrs for sanitized changelog rendering.

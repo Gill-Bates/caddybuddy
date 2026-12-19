@@ -17,11 +17,10 @@ from urllib.parse import unquote
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import NoMatchFound
 
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.services.build_info import get_build_info
@@ -113,7 +112,7 @@ def user_session_fingerprint(user: User) -> str:
     return digest[:16]
 
 
-async def get_session_user(request: Request, session: AsyncSession) -> User | None:
+async def get_session_user(request: Request, session: DbSession) -> User | None:
     """
     Return the authenticated user from session, or None if missing or expired.
 
@@ -190,7 +189,7 @@ async def get_session_user(request: Request, session: AsyncSession) -> User | No
 
 async def require_api_user(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> User:
     """Resolve the session user for JSON API routes, raising 401 when anonymous.
 
@@ -205,7 +204,7 @@ async def require_api_user(
 
 async def require_admin_api_user(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> User:
     """Resolve the session user for admin-only JSON API routes.
 

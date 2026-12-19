@@ -11,12 +11,11 @@ import logging
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
 from app.config.limiter import rate_limit, update_rate_limit_enabled
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import (
     initialize_user_session,
     push_flash,
@@ -102,7 +101,7 @@ def _settings_response(
 @router.post("/settings/onboarding/restart", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def restart_onboarding_wizard(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -121,7 +120,7 @@ async def restart_onboarding_wizard(
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session)
     if isinstance(current_user, Response):
@@ -216,7 +215,7 @@ def _two_factor_setup_response(
 @router.post("/settings/two-factor/enable", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def begin_two_factor_setup(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session)
     if isinstance(current_user, Response):
@@ -234,7 +233,7 @@ async def begin_two_factor_setup(
 @router.get("/settings/two-factor", response_class=HTMLResponse)
 async def two_factor_setup_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session)
     if isinstance(current_user, Response):
@@ -245,7 +244,7 @@ async def two_factor_setup_page(
 @router.post("/settings/two-factor/confirm", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def confirm_two_factor_setup(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session)
     if isinstance(current_user, Response):
@@ -274,7 +273,7 @@ async def confirm_two_factor_setup(
 @router.post("/settings/two-factor/disable", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def disable_two_factor(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session)
     if isinstance(current_user, Response):
@@ -293,7 +292,7 @@ async def disable_two_factor(
 async def delete_passkey(
     request: Request,
     passkey_id: int,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Remove one of the current user's passkeys.
 
@@ -318,7 +317,7 @@ async def delete_passkey(
 @router.post("/settings/caddy", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_caddy_settings(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -351,7 +350,7 @@ async def update_caddy_settings(
 @router.post("/settings/maintenance-page", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_maintenance_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -393,7 +392,7 @@ async def update_maintenance_page(
 @router.post("/settings/maintenance-page/preview", response_class=HTMLResponse, dependencies=[Depends(rate_limit('20/minute'))])
 async def preview_maintenance_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -419,7 +418,7 @@ async def preview_maintenance_page(
 @router.post("/settings/ssllabs", response_class=HTMLResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def update_ssllabs_settings(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -468,7 +467,7 @@ async def update_ssllabs_settings(
 @router.post("/settings/ssllabs-retention", response_class=HTMLResponse, dependencies=[Depends(rate_limit('20/minute'))])
 async def update_ssllabs_retention(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -496,7 +495,7 @@ async def update_ssllabs_retention(
 @router.post("/settings/change-password", response_class=HTMLResponse, dependencies=[Depends(rate_limit('5/minute'))])
 async def change_password(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):
@@ -534,7 +533,7 @@ async def change_password(
 @router.post("/settings/register-ssllabs", response_class=HTMLResponse, dependencies=[Depends(rate_limit('3/hour'))])
 async def register_ssllabs_email(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await admin_or_denial(request, session, json_response=_expects_json_response(request))
     if isinstance(current_user, Response):

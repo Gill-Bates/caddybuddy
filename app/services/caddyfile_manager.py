@@ -23,16 +23,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.models.entities import (
-    CaddyBuddyState,
     CaddyConfigVersion,
     CaddyfileSnapshot,
-    CaddySyncEvent,
 )
+from app.repositories.caddy_state import caddy_state_repository
 from app.repositories.sites import DuplicateSiteError, site_repository
 from app.services.caddy import (
     _MAX_CADDYFILE_BYTES,
@@ -133,7 +130,7 @@ def _get_operation_lock() -> asyncio.Lock:
     return _OPERATION_LOCK
 
 
-async def _get_caddyfile_path(session: AsyncSession) -> Path | None:
+async def _get_caddyfile_path(session: DbSession) -> Path | None:
     config = await get_caddy_config(session)
     return config.caddyfile_path
 
@@ -259,89 +256,58 @@ def _inspect_caddyfile_sync(path: Path | None) -> tuple[str | None, str | None, 
     return None, content, marker_present
 
 
-async def _inspect_caddyfile(session: AsyncSession) -> tuple[str | None, str | None, bool]:
+async def _inspect_caddyfile(session: DbSession) -> tuple[str | None, str | None, bool]:
     path = await _get_caddyfile_path(session)
     return await asyncio.to_thread(_inspect_caddyfile_sync, path)
 
 
-async def _get_state_value(session: AsyncSession, key: str) -> str | None:
-    state = await session.get(CaddyBuddyState, key)
+async def _get_state_value(session: DbSession, key: str) -> str | None:
+    state = await caddy_state_repository.get_state(session, key)
     if state is None or not state.value:
         return None
     return state.value
 
 
-async def _set_state_value(session: AsyncSession, key: str, value: str) -> None:
-    state = await session.get(CaddyBuddyState, key)
-    if state is None:
-        session.add(CaddyBuddyState(key=key, value=value))
-        return
-    state.value = value
+async def _set_state_value(session: DbSession, key: str, value: str) -> None:
+    await caddy_state_repository.set_state(session, key, value)
 
 
-async def _clear_state_value(session: AsyncSession, key: str) -> None:
-    state = await session.get(CaddyBuddyState, key)
-    if state is not None:
-        await session.delete(state)
+async def _clear_state_value(session: DbSession, key: str) -> None:
+    await caddy_state_repository.delete_state(session, key)
 
 
 async def _ensure_snapshot(
-    session: AsyncSession,
+    session: DbSession,
     *,
     content: str,
     sha256: str,
     source_path: str,
 ) -> CaddyfileSnapshot:
-    result = await session.execute(
-        select(CaddyfileSnapshot).where(CaddyfileSnapshot.sha256 == sha256)
+    return await caddy_state_repository.ensure_snapshot(
+        session, content=content, sha256=sha256, source_path=source_path
     )
-    snapshot = result.scalar_one_or_none()
-    if snapshot is not None:
-        return snapshot
-
-    snapshot = CaddyfileSnapshot(
-        content=content,
-        sha256=sha256,
-        source_path=source_path,
-        imported_by="onboarding",
-    )
-    session.add(snapshot)
-    await session.flush()
-    return snapshot
 
 
 async def _ensure_config_version(
-    session: AsyncSession,
+    session: DbSession,
     *,
     rendered_config: str,
     sha256: str,
 ) -> CaddyConfigVersion:
-    result = await session.execute(
-        select(CaddyConfigVersion).where(CaddyConfigVersion.sha256 == sha256)
+    return await caddy_state_repository.ensure_config_version(
+        session, rendered_config=rendered_config, sha256=sha256
     )
-    version = result.scalar_one_or_none()
-    if version is not None:
-        return version
-
-    version = CaddyConfigVersion(rendered_config=rendered_config, sha256=sha256)
-    session.add(version)
-    await session.flush()
-    return version
 
 
-def _record_sync_event(
-    session: AsyncSession,
+async def _record_sync_event(
+    session: DbSession,
     *,
     status: str,
     config_sha256: str | None = None,
     error: str | None = None,
 ) -> None:
-    session.add(
-        CaddySyncEvent(
-            status=status,
-            config_sha256=config_sha256,
-            error=error,
-        )
+    await caddy_state_repository.record_sync_event(
+        session, status=status, config_sha256=config_sha256, error=error
     )
 
 
@@ -449,17 +415,14 @@ def _write_caddyfile_sync(path: Path, content: str) -> None:
         _write_caddyfile_in_place(path, content)
 
 
-async def get_baseline_caddyfile(session: AsyncSession) -> str:
+async def get_baseline_caddyfile(session: DbSession) -> str:
     stored_baseline = await _get_state_value(session, _STATE_KEY_GLOBAL_CADDYFILE)
     if stored_baseline:
         return stored_baseline
 
     snapshot_sha256 = await _get_state_value(session, _STATE_KEY_SNAPSHOT_SHA256)
     if snapshot_sha256:
-        result = await session.execute(
-            select(CaddyfileSnapshot).where(CaddyfileSnapshot.sha256 == snapshot_sha256)
-        )
-        snapshot = result.scalar_one_or_none()
+        snapshot = await caddy_state_repository.get_snapshot_by_sha256(session, snapshot_sha256)
         if snapshot is not None and snapshot.content:
             return parse_caddyfile(snapshot.content).global_block.strip()
 
@@ -470,9 +433,8 @@ async def get_baseline_caddyfile(session: AsyncSession) -> str:
     return ""
 
 
-async def set_baseline_caddyfile(session: AsyncSession, caddyfile: str) -> None:
+async def set_baseline_caddyfile(session: DbSession, caddyfile: str) -> None:
     await _set_state_value(session, _STATE_KEY_GLOBAL_CADDYFILE, caddyfile)
-    await session.flush()
 
 
 def _admin_endpoint_from_url(admin_url: str) -> str:
@@ -480,7 +442,7 @@ def _admin_endpoint_from_url(admin_url: str) -> str:
     return urlsplit(admin_url).netloc
 
 
-async def _apply_managed_global_options(session: AsyncSession, baseline: str) -> str:
+async def _apply_managed_global_options(session: DbSession, baseline: str) -> str:
     """Inject the Settings-managed admin endpoint and ACME email into the baseline.
 
     The Caddy admin endpoint is derived from the Caddy Admin URL setting and the ACME
@@ -496,7 +458,7 @@ async def _apply_managed_global_options(session: AsyncSession, baseline: str) ->
     )
 
 
-async def _admin_api_reachable(session: AsyncSession) -> bool:
+async def _admin_api_reachable(session: DbSession) -> bool:
     config = await get_caddy_config(session)
     settings = get_settings()
     try:
@@ -509,7 +471,7 @@ async def _admin_api_reachable(session: AsyncSession) -> bool:
         return False
 
 
-async def get_caddy_runtime_status(session: AsyncSession, *, check_admin_api: bool = True) -> CaddyRuntimeStatus:
+async def get_caddy_runtime_status(session: DbSession, *, check_admin_api: bool = True) -> CaddyRuntimeStatus:
     path = await _get_caddyfile_path(session)
     file_error, _content, marker_present = await asyncio.to_thread(_inspect_caddyfile_sync, path)
     admin_api_reachable = await _admin_api_reachable(session) if check_admin_api else False
@@ -545,7 +507,7 @@ def _render_generated_site_block(
 
 
 async def build_site_validation_caddyfile(
-    session: AsyncSession,
+    session: DbSession,
     *,
     domain: str,
     caddy_directives: str,
@@ -572,7 +534,7 @@ async def build_site_validation_caddyfile(
     return "\n\n".join(parts)
 
 
-async def build_full_caddyfile(session: AsyncSession) -> str:
+async def build_full_caddyfile(session: DbSession) -> str:
     """Build the final Caddyfile from SQLite state only."""
     parts: list[str] = []
 
@@ -607,7 +569,7 @@ async def build_full_caddyfile(session: AsyncSession) -> str:
     return "\n\n".join(parts)
 
 
-async def _auto_reformat_baseline(session: AsyncSession) -> None:
+async def _auto_reformat_baseline(session: DbSession) -> None:
     """Reformat the stored baseline in-place when Caddy reports a format warning."""
     baseline = await get_baseline_caddyfile(session)
     if not baseline.strip():
@@ -622,7 +584,7 @@ async def _auto_reformat_baseline(session: AsyncSession) -> None:
 
 
 async def _sync_caddy_configuration_locked(
-    session: AsyncSession,
+    session: DbSession,
     *,
     force: bool = False,
     require_marker: bool = True,
@@ -656,7 +618,7 @@ async def _sync_caddy_configuration_locked(
         and content == caddyfile_content
     ):
         await _clear_state_value(session, _STATE_KEY_LAST_ERROR)
-        _record_sync_event(
+        await _record_sync_event(
             session,
             status="no_change",
             config_sha256=rendered_config_sha256,
@@ -666,8 +628,6 @@ async def _sync_caddy_configuration_locked(
             config_sha256=rendered_config_sha256,
             synced=False,
         )
-
-    await session.flush()
 
     config = await get_caddy_config(session)
     settings = get_settings()
@@ -682,7 +642,7 @@ async def _sync_caddy_configuration_locked(
         except CaddyServiceError as exc:
             logger.warning("Rendered Caddy configuration validation failed: %s", exc)
             await _set_state_value(session, _STATE_KEY_LAST_ERROR, "caddy_config_invalid")
-            _record_sync_event(
+            await _record_sync_event(
                 session,
                 status="validation_failed",
                 config_sha256=rendered_config_sha256,
@@ -700,7 +660,7 @@ async def _sync_caddy_configuration_locked(
 
     if not config.admin_url:
         await _set_state_value(session, _STATE_KEY_LAST_ERROR, "caddy_admin_unavailable")
-        _record_sync_event(
+        await _record_sync_event(
             session,
             status="sync_failed",
             config_sha256=rendered_config_sha256,
@@ -729,7 +689,7 @@ async def _sync_caddy_configuration_locked(
                 exc,
             )
             await _set_state_value(session, _STATE_KEY_LAST_ERROR, "caddyfile_write_failed")
-            _record_sync_event(
+            await _record_sync_event(
                 session,
                 status="sync_failed",
                 config_sha256=rendered_config_sha256,
@@ -763,7 +723,7 @@ async def _sync_caddy_configuration_locked(
                     restore_exc,
                 )
         await _set_state_value(session, _STATE_KEY_LAST_ERROR, "caddy_admin_unavailable")
-        _record_sync_event(
+        await _record_sync_event(
             session,
             status="sync_failed",
             config_sha256=rendered_config_sha256,
@@ -776,10 +736,10 @@ async def _sync_caddy_configuration_locked(
             error_code="caddy_admin_unavailable",
         )
 
-    version.synced_at = datetime.now(UTC)
+    await caddy_state_repository.mark_version_synced(session, version, datetime.now(UTC))
     await _set_state_value(session, _STATE_KEY_LAST_SYNCED_CONFIG_SHA256, rendered_config_sha256)
     await _clear_state_value(session, _STATE_KEY_LAST_ERROR)
-    _record_sync_event(
+    await _record_sync_event(
         session,
         status="synced",
         config_sha256=rendered_config_sha256,
@@ -796,7 +756,7 @@ async def _sync_caddy_configuration_locked(
 
 
 async def sync_caddy_configuration(
-    session: AsyncSession,
+    session: DbSession,
     *,
     force: bool = False,
 ) -> CaddySyncResult:
@@ -804,7 +764,7 @@ async def sync_caddy_configuration(
         return await _sync_caddy_configuration_locked(session, force=force)
 
 
-async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
+async def onboard_caddy(session: DbSession) -> CaddyOnboardingResult:
     path = await _get_caddyfile_path(session)
     async with _acquire_operation_guard():
         file_error, content, marker_present = await _inspect_caddyfile(session)
@@ -829,7 +789,7 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
         if not await _admin_api_reachable(session):
             await _set_state_value(session, _STATE_KEY_LAST_ERROR, "caddy_admin_unavailable")
             await _set_state_value(session, _STATE_KEY_ONBOARDING_STATUS, _STATUS_ONBOARDING_FAILED)
-            _record_sync_event(
+            await _record_sync_event(
                 session,
                 status=_STATUS_ONBOARDING_FAILED,
                 error=_error_message("caddy_admin_unavailable"),
@@ -890,7 +850,6 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
 
         await _set_state_value(session, _STATE_KEY_ORIGINAL_CADDYFILE_SHA256, snapshot_sha256)
         await _set_state_value(session, _STATE_KEY_SNAPSHOT_SHA256, snapshot_sha256)
-        await session.flush()
 
         sync_result = await _sync_caddy_configuration_locked(
             session,
@@ -899,7 +858,7 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
         )
         if not sync_succeeded(sync_result.status):
             await _set_state_value(session, _STATE_KEY_ONBOARDING_STATUS, _STATUS_ONBOARDING_FAILED)
-            _record_sync_event(
+            await _record_sync_event(
                 session,
                 status=_STATUS_ONBOARDING_FAILED,
                 config_sha256=sync_result.config_sha256,
@@ -920,7 +879,7 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
             persistence_error = file_error or "caddyfile_persistence_failed"
             await _set_state_value(session, _STATE_KEY_LAST_ERROR, persistence_error)
             await _set_state_value(session, _STATE_KEY_ONBOARDING_STATUS, _STATUS_ONBOARDING_FAILED)
-            _record_sync_event(
+            await _record_sync_event(
                 session,
                 status=_STATUS_ONBOARDING_FAILED,
                 error=_error_message(persistence_error),
@@ -942,7 +901,7 @@ async def onboard_caddy(session: AsyncSession) -> CaddyOnboardingResult:
         )
 
 
-async def validate_and_deploy_full_caddyfile(session: AsyncSession) -> tuple[bool, str]:
+async def validate_and_deploy_full_caddyfile(session: DbSession) -> tuple[bool, str]:
     result = await sync_caddy_configuration(session)
     if sync_succeeded(result.status) and result.status == _STATUS_SYNCED:
         return True, "Configuration deployed successfully"

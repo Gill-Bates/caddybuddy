@@ -13,17 +13,17 @@ import logging
 from datetime import UTC, datetime
 from functools import cache
 from hashlib import sha256
+from sqlite3 import IntegrityError
 
 import bcrypt
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import (
     _INSECURE_ADMIN_PASSWORD_VALUES,
     _MIN_ADMIN_PASSWORD_LENGTH,
     get_settings,
 )
+from app.database.session import DbSession
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.utils.otp import (
@@ -167,7 +167,7 @@ class AuthService:
 
     async def authenticate(
         self,
-        session: AsyncSession,
+        session: DbSession,
         username: str,
         password: str,
         *,
@@ -214,7 +214,7 @@ class AuthService:
             logger.error("Could not decrypt stored OTP secret.")
             return None
 
-    async def begin_otp_enrollment(self, session: AsyncSession, user: User) -> str | None:
+    async def begin_otp_enrollment(self, session: DbSession, user: User) -> str | None:
         """Create and persist a pending encrypted TOTP secret for ``user``."""
         if user.otp_enabled:
             return None
@@ -235,7 +235,7 @@ class AuthService:
 
     async def confirm_otp_enrollment(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         code: str,
     ) -> list[str] | None:
@@ -260,7 +260,7 @@ class AuthService:
             return None
         return recovery_codes
 
-    async def verify_otp_factor(self, session: AsyncSession, user: User, code: str) -> str | None:
+    async def verify_otp_factor(self, session: DbSession, user: User, code: str) -> str | None:
         """Verify a TOTP or one-time recovery code and atomically consume it."""
         if not user.otp_enabled:
             return None
@@ -287,13 +287,13 @@ class AuthService:
             return "recovery"
         return None
 
-    async def disable_otp(self, session: AsyncSession, user: User) -> bool:
+    async def disable_otp(self, session: DbSession, user: User) -> bool:
         """Disable OTP and remove its secret, recovery codes, and replay marker."""
         return await user_repository.disable_otp(session, user)
 
     async def ensure_default_admin(
         self,
-        session: AsyncSession,
+        session: DbSession,
         *,
         username: str,
         password: str,
@@ -310,7 +310,7 @@ class AuthService:
             )
         password_hash = await self.hash_password(password)
         try:
-            async with session.begin_nested():
+            async with session.savepoint():
                 return await user_repository.create(
                     session,
                     username=username,

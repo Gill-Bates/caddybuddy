@@ -22,11 +22,9 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config.settings import get_settings
-from app.models.entities import CaddyBuddyState
+from app.database.session import DbSession
+from app.repositories.caddy_state import caddy_state_repository
 from app.services.caddy import CaddyAdminClient, CaddyServiceError
 from app.services.caddyfile_manager import (
     _INPLACE_WRITE_FALLBACK_ERRNOS,
@@ -320,33 +318,21 @@ def _reset_preflight_state(state: OnboardingWizardState) -> None:
     state.admin_api_assist_available = False
 
 
-async def get_onboarding_state(session: AsyncSession) -> OnboardingWizardState:
-    row = await session.get(CaddyBuddyState, _STATE_KEY)
+async def get_onboarding_state(session: DbSession) -> OnboardingWizardState:
+    row = await caddy_state_repository.get_state(session, _STATE_KEY)
     return OnboardingWizardState.from_json(row.value if row is not None else None)
 
 
-async def lock_onboarding_state(session: AsyncSession) -> OnboardingWizardState:
-    bind = session.get_bind()
-    if bind.dialect.name == "sqlite":
-        # A prior SELECT (e.g. the admin lookup) autobegins the session but not SQLite itself,
-        # so the driver state decides whether the write lock still has to be taken.
-        raw_connection = await (await session.connection()).get_raw_connection()
-        if not raw_connection.driver_connection.in_transaction:
-            await session.execute(text("BEGIN IMMEDIATE"))
-    row = await session.get(CaddyBuddyState, _STATE_KEY, with_for_update=True)
+async def lock_onboarding_state(session: DbSession) -> OnboardingWizardState:
+    row = await caddy_state_repository.lock_state(session, _STATE_KEY)
     return OnboardingWizardState.from_json(row.value if row is not None else None)
 
 
-async def save_onboarding_state(session: AsyncSession, state: OnboardingWizardState) -> None:
-    row = await session.get(CaddyBuddyState, _STATE_KEY)
-    if row is None:
-        session.add(CaddyBuddyState(key=_STATE_KEY, value=state.to_json()))
-    else:
-        row.value = state.to_json()
-    await session.flush()
+async def save_onboarding_state(session: DbSession, state: OnboardingWizardState) -> None:
+    await caddy_state_repository.set_state(session, _STATE_KEY, state.to_json())
 
 
-async def reset_onboarding_state(session: AsyncSession) -> OnboardingWizardState:
+async def reset_onboarding_state(session: DbSession) -> OnboardingWizardState:
     """Reset the onboarding wizard to its initial not-started state."""
     await lock_onboarding_state(session)
     state = OnboardingWizardState()
@@ -355,7 +341,7 @@ async def reset_onboarding_state(session: AsyncSession) -> OnboardingWizardState
 
 
 async def start_onboarding(
-    session: AsyncSession,
+    session: DbSession,
     *,
     mode: str,
     runtime_location: str | None = None,
@@ -387,7 +373,7 @@ async def start_onboarding(
 
 
 async def save_onboarding_location(
-    session: AsyncSession,
+    session: DbSession,
     *,
     caddy_location: str,
 ) -> OnboardingWizardState:
@@ -744,7 +730,7 @@ def _rollback_prepared_default_config_sync(target_path_value: str, backup_path_v
 
 
 async def _mark_onboarding_failed(
-    session: AsyncSession,
+    session: DbSession,
     state: OnboardingWizardState,
     message: str,
     *,
@@ -779,7 +765,7 @@ async def _probe_admin_api(admin_api_url: str) -> tuple[bool, str | None, bool, 
 
 
 async def run_onboarding_preflight(
-    session: AsyncSession,
+    session: DbSession,
     *,
     admin_api_url: str,
     acme_email: str,
@@ -966,7 +952,7 @@ class _AssistError(RuntimeError):
     """
 
 
-async def enable_admin_api_and_reprobe(session: AsyncSession) -> OnboardingWizardState:
+async def enable_admin_api_and_reprobe(session: DbSession) -> OnboardingWizardState:
     """Edit the Caddyfile to enable Caddy's Admin API, restart Caddy, and re-run preflight.
 
     Recomputes every safety condition from scratch — the persisted ``admin_api_assist_available``
@@ -1084,7 +1070,7 @@ async def enable_admin_api_and_reprobe(session: AsyncSession) -> OnboardingWizar
 
 
 async def execute_onboarding(
-    session: AsyncSession,
+    session: DbSession,
     *,
     exclusive_manager_confirmed: bool,
 ) -> OnboardingWizardState:
@@ -1104,7 +1090,7 @@ async def execute_onboarding(
     if not state.preflight_ok:
         return state
     if state.mode == "missing":
-        async with session.begin_nested():
+        async with session.savepoint():
             await set_caddy_api_url(session, state.admin_api_url)
             await set_caddyfile_path(session, state.caddyfile_path)
             if state.acme_email:
@@ -1153,7 +1139,7 @@ async def execute_onboarding(
     # Runtime settings + API call in a savepoint: rollback automatically reverts DB on failure.
     error_message = ""
     try:
-        async with session.begin_nested():
+        async with session.savepoint():
             await set_caddy_api_url(session, state.admin_api_url)
             await set_caddyfile_path(session, state.caddyfile_path)
             if state.acme_email:

@@ -108,7 +108,7 @@ class Settings(BaseSettings):
         ),
     )
     database_url: str = Field(
-        default="sqlite+aiosqlite:///data/caddybuddy.db",
+        default="sqlite:///data/caddybuddy.db",
         validation_alias=AliasChoices("DATABASE_URL", "database_url"),
     )
     session_https_only: bool = Field(

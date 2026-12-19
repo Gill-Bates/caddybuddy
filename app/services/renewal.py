@@ -13,9 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.models.entities import Site
 from app.services.caddy import CaddyAdminClient, CaddyServiceError, caddy_service
 from app.services.certificates import (
@@ -67,7 +66,7 @@ def renewal_file_lock(lock_dir: Path, scope: str):
 
 
 class CertificateRenewalService:
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: DbSession):
         self.session = session
         self.settings = get_settings()
 

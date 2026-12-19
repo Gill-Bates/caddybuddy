@@ -12,11 +12,10 @@ import asyncio
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
 from app.services.caddy_onboarding import (
     derive_onboarding_mode,
@@ -47,7 +46,7 @@ router = APIRouter()
 @router.get("/onboarding", response_class=HTMLResponse)
 async def onboarding_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> HTMLResponse:
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -112,7 +111,7 @@ async def onboarding_page(
 @router.post("/onboarding/location", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_location_action(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -136,7 +135,7 @@ async def onboarding_location_action(
 @router.post("/onboarding/mode", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_mode_action(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -171,7 +170,7 @@ async def onboarding_mode_action(
 @router.post("/onboarding/preflight", dependencies=[Depends(rate_limit('10/minute'))])
 async def onboarding_preflight_action(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -201,7 +200,7 @@ async def onboarding_preflight_action(
 @router.post("/onboarding/enable-admin-api", dependencies=[Depends(rate_limit('5/minute'))])
 async def onboarding_enable_admin_api_action(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -232,7 +231,7 @@ async def onboarding_enable_admin_api_action(
 @router.post("/onboarding/execute", dependencies=[Depends(rate_limit('5/minute'))])
 async def onboarding_execute_action(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:

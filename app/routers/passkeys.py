@@ -23,10 +23,9 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import (
     initialize_pending_otp_session,
     initialize_user_session,
@@ -78,7 +77,7 @@ async def start_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationStartRequest,
     current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyOptionsResponse:
     if not await auth_service.verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
@@ -96,7 +95,7 @@ async def finish_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationFinishRequest,
     current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyRegistrationFinishResponse:
     try:
         passkey = await passkey_service.finish_registration(
@@ -119,7 +118,7 @@ async def finish_passkey_registration(
 @router.post("/login/start", response_model=PasskeyOptionsResponse, dependencies=[Depends(rate_limit('10/minute')), Depends(rate_limit('60/hour'))])
 async def start_passkey_login(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyOptionsResponse:
     """Issue assertion options for a discoverable-credential sign-in.
 
@@ -139,7 +138,7 @@ async def start_passkey_login(
 async def finish_passkey_login(
     request: Request,
     payload: PasskeyAuthenticationFinishRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyLoginFinishResponse:
     """Verify an assertion and establish the session.
 

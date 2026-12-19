@@ -9,10 +9,9 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import require_admin_api_user
 from app.models.entities import User
 from app.repositories.sites import DuplicateSiteError, site_repository
@@ -49,7 +48,7 @@ def _sync_error_status(error_code: str | None) -> int:
     return status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
-async def _run_sync_followup(session: AsyncSession) -> CaddySyncResult:
+async def _run_sync_followup(session: DbSession) -> CaddySyncResult:
     try:
         sync_result = await sync_caddy_configuration(session)
     except Exception:
@@ -79,7 +78,7 @@ async def _publish_site_event(action: str, site_id: int) -> None:
 @router.get("/caddy/status", response_model=CaddyStatusResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def caddy_status(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddyStatusResponse:
     del request
@@ -99,7 +98,7 @@ async def caddy_status(
 async def caddy_onboard(
     request: Request,
     response: Response,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddyOnboardResponse:
     del request
@@ -124,7 +123,7 @@ async def caddy_onboard(
 async def caddy_sync(
     request: Request,
     response: Response,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> CaddySyncResponse:
     del request
@@ -148,7 +147,7 @@ async def caddy_sync(
 @router.get("/sites", response_model=list[SiteResponse], dependencies=[Depends(rate_limit('60/minute'))])
 async def list_sites(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> list[SiteResponse]:
     del request
@@ -160,7 +159,7 @@ async def list_sites(
 async def create_site(
     payload: SiteCreateRequest,
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteMutationResponse:
     del request
@@ -196,7 +195,7 @@ async def update_site(
     site_id: int,
     payload: SiteUpdateRequest,
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteMutationResponse:
     del request
@@ -237,7 +236,7 @@ async def update_site(
 async def delete_site(
     site_id: int,
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
     _current_user: User = Depends(require_admin_api_user),
 ) -> SiteDeleteResponse:
     del request

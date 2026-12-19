@@ -12,80 +12,157 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from sqlalchemy import UniqueConstraint, event, inspect
-from sqlalchemy.engine import URL, make_url
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
-from sqlalchemy.pool import NullPool, StaticPool
+from gillbates_sqlite_toolkit import connect
 
 from app.config.settings import Settings, get_settings
-from app.models import entities as _entities  # noqa: F401 -- registers the models on Base.metadata
-from app.models.base import Base
+from app.database.schema import TABLE_DDL
 from app.models.entities import _APP_SETTING_KEYS, _sql_string_list
 from app.schemas.ssllabs import SSLLABS_SCHEDULE_FREQUENCIES
 
 logger = logging.getLogger(__name__)
-_engine: AsyncEngine | None = None
-_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+_BUSY_TIMEOUT_MS = 30_000
+_SQLITE_URL_RE = re.compile(r"^sqlite:///(?P<path>.*)$")
+_MEMORY_PATHS = {"", ":memory:"}
 _lazy_init_lock = threading.RLock()
+_session_factory: SessionFactory | None = None
 
 
-def _configure_sqlite(dbapi_connection, _connection_record) -> None:
-    """Apply per-connection SQLite pragmas (journal_mode is applied once at init)."""
-    cursor = dbapi_connection.cursor()
-    try:
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA busy_timeout=30000")
-    finally:
-        cursor.close()
+class DbSession:
+    """One request-scoped SQLite connection with explicit transaction control.
 
+    Blocking sqlite3 calls run on a worker thread through ``asyncio.to_thread``,
+    so the event loop is never blocked. Reads run outside a transaction; the
+    first write opens ``BEGIN IMMEDIATE`` and keeps it until ``commit`` or
+    ``rollback``, so a read-modify-write unit never upgrades a stale snapshot.
+    """
 
-def _create_engine() -> AsyncEngine:
-    """Create the shared async engine from current settings."""
-    settings = get_settings()
-    database_url = _resolve_database_url(settings)
-    engine_kwargs: dict[str, object] = {}
-    if database_url.get_backend_name() == "sqlite":
-        if _is_sqlite_memory_url(database_url):
-            engine_kwargs["poolclass"] = StaticPool
-            engine_kwargs["connect_args"] = {"check_same_thread": False}
+    def __init__(self, connection: sqlite3.Connection, *, owns_connection: bool = True) -> None:
+        self._connection = connection
+        self._owns_connection = owns_connection
+        self._in_transaction = False
+        self._savepoint_counter = 0
+
+    @property
+    def is_active(self) -> bool:
+        return self._in_transaction
+
+    async def read(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        return await asyncio.to_thread(function, self._connection, *args, **kwargs)
+
+    async def write(self, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        return await asyncio.to_thread(self._write, function, args, kwargs)
+
+    def _write(self, function: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        self._begin()
+        return function(self._connection, *args, **kwargs)
+
+    def _begin(self) -> None:
+        if not self._in_transaction:
+            self._connection.execute("BEGIN IMMEDIATE")
+            self._in_transaction = True
+
+    async def commit(self) -> None:
+        await asyncio.to_thread(self._finish, "COMMIT")
+
+    async def rollback(self) -> None:
+        await asyncio.to_thread(self._finish, "ROLLBACK")
+
+    def _finish(self, statement: str) -> None:
+        if self._in_transaction:
+            self._in_transaction = False
+            self._connection.execute(statement)
+
+    @asynccontextmanager
+    async def savepoint(self) -> AsyncIterator[None]:
+        """Run a block inside a SAVEPOINT that is rolled back when the block raises."""
+        self._savepoint_counter += 1
+        name = f"cb_sp_{self._savepoint_counter}"
+        await asyncio.to_thread(self._savepoint_statement, f"SAVEPOINT {name}", begin=True)
+        try:
+            yield
+        except BaseException:
+            await asyncio.to_thread(self._savepoint_statement, f"ROLLBACK TO {name}")
+            await asyncio.to_thread(self._savepoint_statement, f"RELEASE {name}")
+            raise
         else:
-            engine_kwargs["poolclass"] = NullPool
-            engine_kwargs["connect_args"] = {"timeout": 30}
-    else:
-        engine_kwargs["pool_pre_ping"] = True
+            await asyncio.to_thread(self._savepoint_statement, f"RELEASE {name}")
 
-    engine = create_async_engine(database_url, **engine_kwargs)
-    if engine.url.get_backend_name() == "sqlite":
-        event.listen(engine.sync_engine, "connect", _configure_sqlite)
-    return engine
+    def _savepoint_statement(self, statement: str, *, begin: bool = False) -> None:
+        if begin:
+            self._begin()
+        self._connection.execute(statement)
+
+    async def close(self) -> None:
+        """Discard uncommitted work and release the connection."""
+        await asyncio.to_thread(self._close)
+
+    def _close(self) -> None:
+        try:
+            self._finish("ROLLBACK")
+        finally:
+            if self._owns_connection:
+                self._connection.close()
 
 
-def _is_sqlite_memory_url(database_url: URL) -> bool:
-    return database_url.get_backend_name() == "sqlite" and database_url.database in {None, "", ":memory:"}
+class SessionFactory:
+    """Opens request-scoped sessions on the configured database."""
+
+    def __init__(self, database_path: Path | None) -> None:
+        self._database_path = database_path
+        self._memory_connection: sqlite3.Connection | None = None
+
+    @property
+    def database_path(self) -> Path | None:
+        return self._database_path
+
+    def open_connection(self) -> sqlite3.Connection:
+        if self._database_path is None:
+            with _lazy_init_lock:
+                if self._memory_connection is None:
+                    self._memory_connection = connect(":memory:", busy_timeout_ms=_BUSY_TIMEOUT_MS)
+                return self._memory_connection
+        return connect(
+            self._database_path,
+            busy_timeout_ms=_BUSY_TIMEOUT_MS,
+            synchronous="NORMAL",
+            path_policy="warn",
+        )
+
+    @asynccontextmanager
+    async def __call__(self) -> AsyncIterator[DbSession]:
+        connection = await asyncio.to_thread(self.open_connection)
+        session = DbSession(connection, owns_connection=self._database_path is not None)
+        try:
+            yield session
+        finally:
+            await session.close()
+
+    def close(self) -> None:
+        if self._memory_connection is not None:
+            self._memory_connection.close()
+            self._memory_connection = None
 
 
-def _resolve_database_url(settings: Settings) -> URL:
-    """Return the effective database URL with SQLite files constrained to data/."""
-    url = make_url(settings.database_url)
-    if url.get_backend_name() != "sqlite":
-        return url
+def _resolve_database_path(settings: Settings) -> Path | None:
+    """Return the database file constrained to data/, or None for an in-memory database."""
+    match = _SQLITE_URL_RE.fullmatch(settings.database_url)
+    if match is None:
+        raise RuntimeError("DATABASE_URL must be a sqlite:/// URL")
+    raw_path = match.group("path")
+    if raw_path in _MEMORY_PATHS:
+        return None
 
-    database = url.database
-    if database in {None, "", ":memory:"}:
-        return url
-
-    database_path = Path(database)
+    database_path = Path(raw_path)
     if not database_path.is_absolute():
         database_path = settings.base_dir / database_path
 
@@ -93,96 +170,110 @@ def _resolve_database_url(settings: Settings) -> URL:
     allowed_root = settings.data_dir.resolve()
     if resolved_database_path != allowed_root and allowed_root not in resolved_database_path.parents:
         raise RuntimeError(f"SQLite database path must be inside data directory: {allowed_root}")
-
-    return url.set(database=str(resolved_database_path))
-
-
-def get_engine() -> AsyncEngine:
-    """Return the lazily initialized async engine.
-
-    Initialization is protected by a re-entrant process-local lock so parallel
-    callers do not create duplicate engines.
-    """
-    global _engine
-    if _engine is None:
-        with _lazy_init_lock:
-            if _engine is None:
-                _engine = _create_engine()
-    assert _engine is not None
-    return _engine
+    return resolved_database_path
 
 
-def get_session_factory() -> async_sessionmaker[AsyncSession]:
-    """Return the lazily initialized async session factory.
-
-    Initialization is protected by a re-entrant process-local lock so parallel
-    callers do not create duplicate session factories.
-    """
+def get_session_factory() -> SessionFactory:
+    """Return the lazily initialized session factory (process-local, re-entrant lock)."""
     global _session_factory
     if _session_factory is None:
         with _lazy_init_lock:
             if _session_factory is None:
-                _session_factory = async_sessionmaker(
-                    bind=get_engine(),
-                    expire_on_commit=False,
-                    class_=AsyncSession,
-                )
+                _session_factory = SessionFactory(_resolve_database_path(get_settings()))
     assert _session_factory is not None
     return _session_factory
 
 
-def _resolve_sqlite_database_path(settings: Settings) -> Path | None:
-    """Resolve the configured SQLite database file path if the URL is file-based."""
-    database_url = _resolve_database_url(settings)
-    if database_url.get_backend_name() != "sqlite" or _is_sqlite_memory_url(database_url):
-        return None
-    return Path(database_url.database)
+async def get_db_session() -> AsyncIterator[DbSession]:
+    """Yield a database session.
+
+    The caller owns transaction boundaries and must explicitly commit or roll
+    back. Uncommitted changes are discarded when the session is closed at
+    dependency teardown.
+    """
+    async with get_session_factory()() as session:
+        yield session
 
 
-def _read_existing_table_names(sync_connection) -> set[str]:
-    """Return the table names currently present in the connected schema."""
-    return set(inspect(sync_connection).get_table_names())
+@lru_cache(maxsize=1)
+def _reference_schema() -> _ReferenceSchema:
+    """Build the expected schema in memory from the DDL statements."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        for statements in TABLE_DDL.values():
+            for statement in statements:
+                connection.execute(statement)
+        columns = _read_table_columns(connection)
+        constraints = _read_unique_constraints(connection, constraint_origin_only=True)
+        index_sql = {
+            name: sql
+            for name, sql in connection.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL"
+            )
+        }
+        index_tables = {
+            table: {
+                row[1]
+                for row in connection.execute(f'PRAGMA index_list("{table}")')
+                if row[3] == "c"
+            }
+            for table in columns
+        }
+    finally:
+        connection.close()
+    return _ReferenceSchema(columns, constraints, index_sql, index_tables)
 
 
-def _read_existing_table_columns(sync_connection) -> dict[str, set[str]]:
-    """Return the current column names for every table in the connected schema."""
-    schema_inspector = inspect(sync_connection)
+class _ReferenceSchema:
+    def __init__(
+        self,
+        columns: dict[str, set[str]],
+        unique_constraints: dict[str, set[tuple[str, ...]]],
+        index_sql: dict[str, str],
+        index_names: dict[str, set[str]],
+    ) -> None:
+        self.columns = columns
+        self.unique_constraints = unique_constraints
+        self.index_sql = index_sql
+        self.index_names = index_names
+
+
+def _read_table_names(connection: sqlite3.Connection) -> set[str]:
+    rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    return {row[0] for row in rows}
+
+
+def _read_table_columns(connection: sqlite3.Connection) -> dict[str, set[str]]:
     return {
-        table_name: {column["name"] for column in schema_inspector.get_columns(table_name)}
-        for table_name in schema_inspector.get_table_names()
+        table: {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+        for table in _read_table_names(connection)
     }
 
 
-def _read_existing_unique_constraints(sync_connection) -> dict[str, set[tuple[str, ...]]]:
-    """Return table-level unique constraints as normalized column tuples."""
-    schema_inspector = inspect(sync_connection)
-    table_constraints: dict[str, set[tuple[str, ...]]] = {}
-    for table_name in schema_inspector.get_table_names():
-        constraints: set[tuple[str, ...]] = set()
-        for constraint in schema_inspector.get_unique_constraints(table_name):
-            column_names = constraint.get("column_names") or []
-            if column_names:
-                constraints.add(tuple(column_names))
-        for index in schema_inspector.get_indexes(table_name):
-            if not index.get("unique"):
+def _read_unique_constraints(
+    connection: sqlite3.Connection,
+    *,
+    constraint_origin_only: bool = False,
+) -> dict[str, set[tuple[str, ...]]]:
+    """Return unique constraints (and, unless restricted, unique indexes) as column tuples."""
+    result: dict[str, set[tuple[str, ...]]] = {}
+    for table in _read_table_names(connection):
+        found: set[tuple[str, ...]] = set()
+        for row in connection.execute(f'PRAGMA index_list("{table}")').fetchall():
+            name, unique, origin = row[1], row[2], row[3]
+            if not unique or origin == "pk" or (constraint_origin_only and origin != "u"):
                 continue
-            column_names = index.get("column_names") or []
-            if column_names:
-                constraints.add(tuple(column_names))
-        table_constraints[table_name] = constraints
-    return table_constraints
+            columns = tuple(info[2] for info in connection.execute(f'PRAGMA index_info("{name}")') if info[2])
+            if columns:
+                found.add(columns)
+        result[table] = found
+    return result
 
 
-def _read_existing_index_names(sync_connection) -> dict[str, set[str]]:
-    """Return named indexes currently present in the connected schema."""
-    schema_inspector = inspect(sync_connection)
+def _read_index_names(connection: sqlite3.Connection) -> dict[str, set[str]]:
     return {
-        table_name: {
-            index["name"]
-            for index in schema_inspector.get_indexes(table_name)
-            if isinstance(index.get("name"), str)
-        }
-        for table_name in schema_inspector.get_table_names()
+        table: {row[1] for row in connection.execute(f'PRAGMA index_list("{table}")') if row[3] == "c"}
+        for table in _read_table_names(connection)
     }
 
 
@@ -208,23 +299,23 @@ def _app_settings_allows_current_keys(table_sql: str) -> bool:
     return True
 
 
-def _execute_sqlite_repair(sync_connection, statement: str, *, log_message: str) -> bool:
+def _create_table(connection: sqlite3.Connection, table_name: str) -> None:
+    for statement in TABLE_DDL[table_name]:
+        connection.execute(statement)
+
+
+def _execute_sqlite_repair(connection: sqlite3.Connection, statement: str, *, log_message: str) -> bool:
     """Run a data repair statement and report whether it changed any rows."""
-    result = sync_connection.exec_driver_sql(statement)
-    rowcount = getattr(result, "rowcount", None)
-    if not isinstance(rowcount, int) or rowcount <= 0:
+    rowcount = connection.execute(statement).rowcount
+    if rowcount <= 0:
         return False
     suffix = "" if rowcount == 1 else "s"
     logger.info("%s (%s row%s)", log_message, rowcount, suffix)
     return True
 
 
-def _apply_known_table_migrations(sync_connection, existing_tables: set[str]) -> bool:
-    """Create newly required SQLite tables for existing databases."""
-    dialect_name = getattr(getattr(sync_connection, "dialect", None), "name", None)
-    if dialect_name != "sqlite":
-        return False
-
+def _apply_known_table_migrations(connection: sqlite3.Connection, existing_tables: set[str]) -> bool:
+    """Create newly required tables for existing databases."""
     migrated = False
     for table_name in (
         "app_settings",
@@ -240,48 +331,39 @@ def _apply_known_table_migrations(sync_connection, existing_tables: set[str]) ->
     ):
         if table_name in existing_tables:
             continue
-        table = Base.metadata.tables.get(table_name)
-        if table is None:
-            raise RuntimeError(f"Known migration table not present in metadata: {table_name}")
         logger.info("Creating missing table during database init: %s", table_name)
-        table.create(sync_connection, checkfirst=True)
+        _create_table(connection, table_name)
         migrated = True
     return migrated
 
 
 def _apply_known_schema_migrations(
-    sync_connection,
+    connection: sqlite3.Connection,
     existing_columns: dict[str, set[str]],
 ) -> bool:
     """Apply narrow SQLite compatibility migrations before strict schema validation."""
-    dialect_name = getattr(getattr(sync_connection, "dialect", None), "name", None)
-    if dialect_name not in {None, "sqlite"}:
-        return False
-
     migrated = False
 
-    app_settings_columns = existing_columns.get("app_settings")
-    if app_settings_columns is not None:
-        result = sync_connection.exec_driver_sql(
+    if existing_columns.get("app_settings") is not None:
+        row = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
-        )
-        table_sql_row = result.first()
-        table_sql = table_sql_row[0] if table_sql_row is not None else ""
+        ).fetchone()
+        table_sql = row[0] if row is not None else ""
         if isinstance(table_sql, str) and not _app_settings_allows_current_keys(table_sql):
             logger.debug("Applying known SQLite schema migration: app_settings allowed keys")
             backup_table_name = _sqlite_backup_table_name("app_settings")
-            sync_connection.exec_driver_sql(f'DROP TABLE IF EXISTS "{backup_table_name}"')
-            sync_connection.exec_driver_sql(
+            connection.execute(f'DROP TABLE IF EXISTS "{backup_table_name}"')
+            connection.execute(
                 f'CREATE TABLE "{backup_table_name}" AS '
                 'SELECT id, "key", value, created_at, updated_at FROM app_settings'
             )
-            sync_connection.exec_driver_sql("DROP TABLE app_settings")
-            Base.metadata.tables["app_settings"].create(sync_connection, checkfirst=True)
-            sync_connection.exec_driver_sql(
-                "INSERT INTO app_settings (id, \"key\", value, created_at, updated_at) "
+            connection.execute("DROP TABLE app_settings")
+            _create_table(connection, "app_settings")
+            connection.execute(
+                'INSERT INTO app_settings (id, "key", value, created_at, updated_at) '
                 f'SELECT id, "key", value, created_at, updated_at FROM "{backup_table_name}"'
             )
-            sync_connection.exec_driver_sql(f'DROP TABLE "{backup_table_name}"')
+            connection.execute(f'DROP TABLE "{backup_table_name}"')
             migrated = True
 
     site_columns = existing_columns.get("caddy_sites")
@@ -291,44 +373,30 @@ def _apply_known_schema_migrations(
             "Adding caddy_sites.upstream_url with placeholder default. "
             "Existing sites will be disabled until upstream_url is reviewed in the Sites UI."
         )
-        sync_connection.exec_driver_sql(
+        connection.execute(
             "ALTER TABLE caddy_sites ADD COLUMN upstream_url TEXT NOT NULL DEFAULT 'http://placeholder.invalid'"
         )
         added_placeholder_upstream = True
         migrated = True
     if site_columns is not None and "upstream_url" in site_columns:
         migrated = _execute_sqlite_repair(
-            sync_connection,
+            connection,
             "UPDATE caddy_sites SET upstream_url = 'http://placeholder.invalid' WHERE upstream_url = ''",
             log_message="Repairing empty upstream_url values in caddy_sites",
         ) or migrated
-    if site_columns is not None and "caddy_directives" not in site_columns:
-        logger.debug("Applying known SQLite schema migration: caddy_sites.caddy_directives")
-        sync_connection.exec_driver_sql(
-            "ALTER TABLE caddy_sites ADD COLUMN caddy_directives TEXT"
-        )
-        migrated = True
-    if site_columns is not None and "enabled" not in site_columns:
-        logger.debug("Applying known SQLite schema migration: caddy_sites.enabled")
-        sync_connection.exec_driver_sql(
-            "ALTER TABLE caddy_sites ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1"
-        )
-        migrated = True
-    if site_columns is not None and "maintenance_mode" not in site_columns:
-        logger.debug("Applying known SQLite schema migration: caddy_sites.maintenance_mode")
-        sync_connection.exec_driver_sql(
-            "ALTER TABLE caddy_sites ADD COLUMN maintenance_mode INTEGER NOT NULL DEFAULT 0"
-        )
-        migrated = True
-    if site_columns is not None and "site_name" not in site_columns:
-        logger.debug("Applying known SQLite schema migration: caddy_sites.site_name")
-        sync_connection.exec_driver_sql(
-            "ALTER TABLE caddy_sites ADD COLUMN site_name TEXT NOT NULL DEFAULT ''"
-        )
-        migrated = True
+    for column, definition in (
+        ("caddy_directives", "TEXT"),
+        ("enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("maintenance_mode", "INTEGER NOT NULL DEFAULT 0"),
+        ("site_name", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if site_columns is not None and column not in site_columns:
+            logger.debug("Applying known SQLite schema migration: caddy_sites.%s", column)
+            connection.execute(f"ALTER TABLE caddy_sites ADD COLUMN {column} {definition}")
+            migrated = True
     if site_columns is not None:
         migrated = _execute_sqlite_repair(
-            sync_connection,
+            connection,
             "UPDATE caddy_sites "
             "SET site_name = trim(CASE WHEN instr(domain, ',') > 0 THEN substr(domain, 1, instr(domain, ',') - 1) ELSE domain END) "
             "WHERE site_name IS NULL OR site_name = ''",
@@ -337,14 +405,14 @@ def _apply_known_schema_migrations(
 
     if added_placeholder_upstream:
         migrated = _execute_sqlite_repair(
-            sync_connection,
+            connection,
             "UPDATE caddy_sites SET enabled = 0 WHERE upstream_url = 'http://placeholder.invalid'",
             log_message="Disabling sites that require upstream_url review",
         ) or migrated
 
     if existing_columns.get("ssllabs_targets") is not None:
         migrated = _execute_sqlite_repair(
-            sync_connection,
+            connection,
             "UPDATE ssllabs_targets SET schedule_frequency = NULL "
             "WHERE schedule_frequency IS NOT NULL "
             f"AND schedule_frequency NOT IN ({_sql_string_list(SSLLABS_SCHEDULE_FREQUENCIES)})",
@@ -361,7 +429,7 @@ def _apply_known_schema_migrations(
         ):
             if column not in user_columns:
                 logger.debug("Applying known SQLite schema migration: users.%s", column)
-                sync_connection.exec_driver_sql(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+                connection.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
                 migrated = True
 
     existing_installation_tables = (
@@ -387,7 +455,7 @@ def _apply_known_schema_migrations(
             {"status": "completed", "completed_at": now_iso},
             separators=(",", ":"),
         )
-        result = sync_connection.exec_driver_sql(
+        cursor = connection.execute(
             "INSERT INTO caddybuddy_state (key, value, updated_at) "
             "SELECT 'caddy_onboarding_wizard', ?, ? "
             "WHERE NOT EXISTS "
@@ -395,23 +463,11 @@ def _apply_known_schema_migrations(
             f"AND ({' OR '.join(existing_data_checks)})",
             (state_json, now_iso),
         )
-        if result.rowcount > 0:
+        if cursor.rowcount > 0:
             logger.info("Auto-completed onboarding wizard state for existing installation.")
             migrated = True
 
     return migrated
-
-
-async def get_db_session() -> AsyncIterator[AsyncSession]:
-    """Yield a database session.
-
-    The caller owns transaction boundaries and must explicitly commit or roll
-    back. Uncommitted changes are discarded automatically when the session is
-    closed at dependency teardown.
-    """
-    session_factory = get_session_factory()
-    async with session_factory() as session:
-        yield session
 
 
 def _current_process_uid() -> int | str:
@@ -463,110 +519,94 @@ def _release_sqlite_init_lock(lock_file) -> None:
     fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-async def _execute_database_init(database_path: Path | None = None) -> None:
-    """Perform schema bootstrap or schema validation for the current database."""
-    async with get_engine().begin() as connection:
-        existing_tables = await connection.run_sync(_read_existing_table_names)
+def _raise_schema_error(kind: str, entries: list[str]) -> None:
+    logger.error("Database schema missing %s: %s", kind, ", ".join(entries))
+    raise RuntimeError(
+        f"Existing database schema is missing {kind}: "
+        f"{', '.join(entries)}. "
+        "Startup will not apply unknown schema changes automatically. "
+        "Reinitialize the database or add an explicit migration before starting the app."
+    )
+
+
+def _initialize_schema(connection: sqlite3.Connection, database_path: Path | None) -> None:
+    """Create the schema on an empty database or validate and repair an existing one."""
+    reference = _reference_schema()
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        existing_tables = _read_table_names(connection)
         if not existing_tables:
             if database_path is not None:
                 logger.info("Initializing new database: %s", database_path)
             else:
                 logger.info("Initializing new in-memory database schema")
-            await connection.run_sync(Base.metadata.create_all)
-            return
-
-        migrated_tables = await connection.run_sync(_apply_known_table_migrations, existing_tables)
-        if migrated_tables:
-            existing_tables = await connection.run_sync(_read_existing_table_names)
-
-        expected_tables = set(Base.metadata.tables)
-        missing_tables = sorted(expected_tables.difference(existing_tables))
-        if missing_tables:
-            logger.error("Database schema missing tables: %s", ", ".join(missing_tables))
-            raise RuntimeError(
-                "Existing database schema is missing tables: "
-                f"{', '.join(missing_tables)}. "
-                "Startup will not apply unknown schema changes automatically. "
-                "Reinitialize the database or add an explicit migration before starting the app."
-            )
-
-        existing_columns = await connection.run_sync(_read_existing_table_columns)
-        migrated = await connection.run_sync(_apply_known_schema_migrations, existing_columns)
-        if migrated:
-            existing_columns = await connection.run_sync(_read_existing_table_columns)
-
-        missing_columns: list[str] = []
-        for table_name, table in Base.metadata.tables.items():
-            current_columns = existing_columns.get(table_name, set())
-            absent_columns = sorted(set(table.columns.keys()).difference(current_columns))
-            missing_columns.extend(f"{table_name}.{column_name}" for column_name in absent_columns)
-
-        if missing_columns:
-            logger.error("Database schema missing columns: %s", ", ".join(missing_columns))
-            raise RuntimeError(
-                "Existing database schema is missing columns: "
-                f"{', '.join(missing_columns)}. "
-                "Startup will not apply unknown schema changes automatically. "
-                "Reinitialize the database or add an explicit migration before starting the app."
-            )
-
-        existing_unique_constraints = await connection.run_sync(_read_existing_unique_constraints)
-        missing_unique_constraints: list[str] = []
-        for table_name, table in Base.metadata.tables.items():
-            expected_constraints = {
-                tuple(column.name for column in constraint.columns)
-                for constraint in table.constraints
-                if isinstance(constraint, UniqueConstraint)
-            }
-            current_constraints = existing_unique_constraints.get(table_name, set())
-            for expected_constraint in sorted(expected_constraints):
-                if expected_constraint not in current_constraints:
-                    missing_unique_constraints.append(
-                        f"{table_name}({', '.join(expected_constraint)})"
-                    )
-
-        if missing_unique_constraints:
-            logger.error(
-                "Database schema missing unique constraints: %s",
-                ", ".join(missing_unique_constraints),
-            )
-            raise RuntimeError(
-                "Existing database schema is missing unique constraints: "
-                f"{', '.join(missing_unique_constraints)}. "
-                "Startup will not apply unknown schema changes automatically. "
-                "Reinitialize the database or add an explicit migration before starting the app."
-            )
-
-        existing_indexes = await connection.run_sync(_read_existing_index_names)
-        missing_indexes: list[str] = []
-        missing_index_objects: list[tuple[str, object]] = []
-        for table_name, table in Base.metadata.tables.items():
-            current_indexes = existing_indexes.get(table_name, set())
-            for index in table.indexes:
-                if index.name and index.name not in current_indexes:
-                    missing_indexes.append(f"{table_name}.{index.name}")
-                    missing_index_objects.append((table_name, index))
-
-        if missing_indexes:
-            logger.warning(
-                "Database schema missing indexes: %s — creating them now",
-                ", ".join(sorted(missing_indexes)),
-            )
-            for _table_name, index in missing_index_objects:
-                await connection.run_sync(
-                    lambda sync_conn, idx=index: idx.create(bind=sync_conn)
-                )
-            logger.info("Successfully created %d missing index(es)", len(missing_indexes))
+            for table_name in TABLE_DDL:
+                _create_table(connection, table_name)
+        else:
+            _validate_existing_schema(connection, existing_tables, reference)
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    connection.execute("COMMIT")
 
 
-async def _ensure_sqlite_wal_mode() -> None:
-    """Apply WAL journal mode once at init time rather than per-connection."""
-    async with get_engine().connect() as connection:
-        result = await connection.exec_driver_sql("PRAGMA journal_mode=WAL")
-        journal_mode = str(result.scalar_one_or_none() or "").lower()
+def _validate_existing_schema(
+    connection: sqlite3.Connection,
+    existing_tables: set[str],
+    reference: _ReferenceSchema,
+) -> None:
+    if _apply_known_table_migrations(connection, existing_tables):
+        existing_tables = _read_table_names(connection)
 
-    if journal_mode != "wal":
-        raise RuntimeError(f"SQLite WAL mode could not be enabled; journal_mode={journal_mode!r}")
+    missing_tables = sorted(set(reference.columns).difference(existing_tables))
+    if missing_tables:
+        _raise_schema_error("tables", missing_tables)
+
+    existing_columns = _read_table_columns(connection)
+    if _apply_known_schema_migrations(connection, existing_columns):
+        existing_columns = _read_table_columns(connection)
+
+    missing_columns = [
+        f"{table_name}.{column_name}"
+        for table_name, expected in reference.columns.items()
+        for column_name in sorted(expected.difference(existing_columns.get(table_name, set())))
+    ]
+    if missing_columns:
+        _raise_schema_error("columns", missing_columns)
+
+    existing_unique = _read_unique_constraints(connection)
+    missing_unique = [
+        f"{table_name}({', '.join(constraint)})"
+        for table_name, expected in reference.unique_constraints.items()
+        for constraint in sorted(expected.difference(existing_unique.get(table_name, set())))
+    ]
+    if missing_unique:
+        _raise_schema_error("unique constraints", missing_unique)
+
+    existing_indexes = _read_index_names(connection)
+    missing_indexes = sorted(
+        (table_name, index_name)
+        for table_name, expected in reference.index_names.items()
+        for index_name in expected.difference(existing_indexes.get(table_name, set()))
+    )
+    if missing_indexes:
+        logger.warning(
+            "Database schema missing indexes: %s — creating them now",
+            ", ".join(f"{table}.{index}" for table, index in missing_indexes),
+        )
+        for _table_name, index_name in missing_indexes:
+            connection.execute(reference.index_sql[index_name])
+        logger.info("Successfully created %d missing index(es)", len(missing_indexes))
+
+
+def _initialize_database(database_path: Path | None) -> None:
+    factory = get_session_factory()
+    connection = factory.open_connection()
+    try:
+        _initialize_schema(connection, database_path)
+    finally:
+        if database_path is not None:
+            connection.close()
 
 
 async def init_database() -> None:
@@ -575,11 +615,10 @@ async def init_database() -> None:
     File-based SQLite databases use a Linux advisory file lock to serialize
     startup initialization across concurrent worker processes.
     """
-    settings = get_settings()
-    database_path = _resolve_sqlite_database_path(settings)
+    database_path = get_session_factory().database_path
 
     if database_path is None:
-        await _execute_database_init(database_path=None)
+        await asyncio.to_thread(_initialize_database, None)
         return
 
     await asyncio.to_thread(_ensure_sqlite_database_directory, database_path)
@@ -588,20 +627,17 @@ async def init_database() -> None:
     with lock_path.open("a+b") as lock_file:
         await asyncio.to_thread(_acquire_sqlite_init_lock, lock_file)
         try:
-            await _ensure_sqlite_wal_mode()
-            await _execute_database_init(database_path=database_path)
+            await asyncio.to_thread(_initialize_database, database_path)
         finally:
             await asyncio.to_thread(_release_sqlite_init_lock, lock_file)
             logger.debug("Released SQLite init lock: %s", lock_path)
 
 
-async def dispose_engine() -> None:
-    """Dispose the shared engine and reset lazy session state."""
-    global _engine, _session_factory
+async def dispose_database() -> None:
+    """Close the shared in-memory connection and reset lazy session state."""
+    global _session_factory
     with _lazy_init_lock:
-        engine = _engine
-        _engine = None
+        factory = _session_factory
         _session_factory = None
-    if engine is None:
-        return
-    await engine.dispose()
+    if factory is not None:
+        await asyncio.to_thread(factory.close)

@@ -7,12 +7,17 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import datetime
 
-from sqlalchemy import func, or_, select, update
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
-
+from app.database.queries import (
+    fetch_one,
+    fetch_value,
+    insert_row,
+    select_columns,
+    update_row,
+)
+from app.database.session import DbSession
 from app.models.entities import User
 from app.models.entities import _normalize_username as _normalize_username_strict
 
@@ -65,43 +70,76 @@ def _validate_user_role(role: str) -> str:
     return normalized
 
 
-def _is_duplicate_user_integrity_error(exc: IntegrityError) -> bool:
-    message = " ".join(
-        part.lower()
-        for part in (
-            str(exc.orig or ""),
-            str(exc.statement or ""),
-            str(exc),
-        )
-        if part
+def _is_duplicate_user_integrity_error(exc: sqlite3.IntegrityError) -> bool:
+    message = str(exc).lower()
+    return "unique" in message and ("users.username" in message or "users.email" in message)
+
+
+_USER_COLUMNS = select_columns(User)
+
+
+def _insert_user(connection: sqlite3.Connection, user: User) -> User:
+    try:
+        return insert_row(connection, user)
+    except sqlite3.IntegrityError as exc:
+        if _is_duplicate_user_integrity_error(exc):
+            raise DuplicateUserError("User already exists.") from exc
+        raise
+
+
+def _save_user(connection: sqlite3.Connection, user: User) -> User:
+    update_row(connection, user)
+    return user
+
+
+def _conditional_update(
+    connection: sqlite3.Connection,
+    user: User,
+    assignments: dict[str, object],
+    condition: str,
+    condition_params: tuple[object, ...] = (),
+) -> bool:
+    """Apply ``assignments`` only while ``condition`` holds and mirror them on ``user``.
+
+    Column names come from the callers in this module, never from input.
+    """
+    set_clause = ", ".join(f'"{name}" = ?' for name in assignments)
+    values = tuple(
+        int(value) if isinstance(value, bool) else value for value in assignments.values()
     )
-    return any(token in message for token in ("users.username", "users.email")) and any(
-        token in message for token in ("unique", "duplicate", "constraint")
+    cursor = connection.execute(
+        f"UPDATE users SET {set_clause} WHERE id = ? AND {condition}",
+        (*values, user.id, *condition_params),
     )
+    if not cursor.rowcount:
+        return False
+    for name, value in assignments.items():
+        object.__setattr__(user, name, value)
+    return True
 
 
 class UserRepository:
-    async def count(self, session: AsyncSession) -> int:
-        result = await session.execute(select(func.count()).select_from(User))
-        return int(result.scalar_one())
+    async def count(self, session: DbSession) -> int:
+        return int(await session.read(fetch_value, "SELECT count(*) FROM users"))
 
-    async def exists_any(self, session: AsyncSession) -> bool:
-        result = await session.execute(select(User.id).limit(1))
-        return result.scalar_one_or_none() is not None
+    async def exists_any(self, session: DbSession) -> bool:
+        return await session.read(fetch_value, "SELECT id FROM users LIMIT 1") is not None
 
-    async def get_by_id(self, session: AsyncSession, user_id: int) -> User | None:
-        return await session.get(User, user_id)
+    async def get_by_id(self, session: DbSession, user_id: int) -> User | None:
+        return await session.read(fetch_one, User, f"SELECT {_USER_COLUMNS} FROM users WHERE id = ?", (user_id,))
 
-    async def get_by_username(self, session: AsyncSession, username: str) -> User | None:
+    async def get_by_username(self, session: DbSession, username: str) -> User | None:
         normalized_username = _normalize_username(username)
-        result = await session.execute(
-            select(User).where(User.username == normalized_username)
+        return await session.read(
+            fetch_one,
+            User,
+            f"SELECT {_USER_COLUMNS} FROM users WHERE username = ?",
+            (normalized_username,),
         )
-        return result.scalar_one_or_none()
 
     async def create(
         self,
-        session: AsyncSession,
+        session: DbSession,
         *,
         username: str,
         email: str | None,
@@ -113,7 +151,6 @@ class UserRepository:
         normalized_email = _normalize_email(email)
         normalized_password_hash = _validate_password_hash(password_hash)
         normalized_role = _validate_user_role(role)
-
         user = User(
             username=normalized_username,
             email=normalized_email,
@@ -121,63 +158,46 @@ class UserRepository:
             role=normalized_role,
             is_active=is_active,
         )
-        session.add(user)
-        try:
-            await session.flush()
-        except IntegrityError as exc:
-            if _is_duplicate_user_integrity_error(exc):
-                raise DuplicateUserError("User already exists.") from exc
-            raise
-        return user
+        return await session.write(_insert_user, user)
 
     async def update_last_login(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         when: datetime,
     ) -> User:
         if when.tzinfo is None or when.utcoffset() is None:
             raise ValueError("last_login must be timezone-aware.")
         user.last_login = when
-        await session.flush()
-        return user
+        return await session.write(_save_user, user)
 
     async def update_password(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         password_hash: str,
     ) -> User:
         """Update user's password hash."""
         user.password_hash = _validate_password_hash(password_hash)
-        await session.flush()
-        return user
+        return await session.write(_save_user, user)
 
     async def start_otp_enrollment(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         encrypted_secret: str,
     ) -> bool:
         """Persist a replacement OTP secret only while OTP is disabled."""
-        result = await session.execute(
-            update(User)
-            .where(User.id == user.id, User.otp_enabled.is_(False))
-            .values(
-                otp_secret=encrypted_secret,
-                otp_recovery_codes=None,
-                otp_last_verified_counter=None,
-            )
+        return await session.write(
+            _conditional_update,
+            user,
+            {"otp_secret": encrypted_secret, "otp_recovery_codes": None, "otp_last_verified_counter": None},
+            "otp_enabled = 0",
         )
-        if result.rowcount:
-            user.otp_secret = encrypted_secret
-            user.otp_recovery_codes = None
-            user.otp_last_verified_counter = None
-        return bool(result.rowcount)
 
     async def confirm_otp_enrollment(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         *,
         encrypted_secret: str,
@@ -185,86 +205,63 @@ class UserRepository:
         counter: int,
     ) -> bool:
         """Enable a pending OTP secret after its first valid verification."""
-        result = await session.execute(
-            update(User)
-            .where(
-                User.id == user.id,
-                User.otp_enabled.is_(False),
-                User.otp_secret == encrypted_secret,
-            )
-            .values(
-                otp_enabled=True,
-                otp_recovery_codes=recovery_codes,
-                otp_last_verified_counter=counter,
-            )
+        return await session.write(
+            _conditional_update,
+            user,
+            {"otp_enabled": True, "otp_recovery_codes": recovery_codes, "otp_last_verified_counter": counter},
+            "otp_enabled = 0 AND otp_secret = ?",
+            (encrypted_secret,),
         )
-        if result.rowcount:
-            user.otp_enabled = True
-            user.otp_recovery_codes = recovery_codes
-            user.otp_last_verified_counter = counter
-        return bool(result.rowcount)
 
     async def consume_otp_counter(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         counter: int,
     ) -> bool:
         """Atomically record a newer TOTP counter to prevent code replay."""
-        result = await session.execute(
-            update(User)
-            .where(
-                User.id == user.id,
-                User.otp_enabled.is_(True),
-                or_(User.otp_last_verified_counter.is_(None), User.otp_last_verified_counter < counter),
-            )
-            .values(otp_last_verified_counter=counter)
+        return await session.write(
+            _conditional_update,
+            user,
+            {"otp_last_verified_counter": counter},
+            "otp_enabled = 1 AND (otp_last_verified_counter IS NULL OR otp_last_verified_counter < ?)",
+            (counter,),
         )
-        if result.rowcount:
-            user.otp_last_verified_counter = counter
-        return bool(result.rowcount)
 
     async def consume_recovery_code(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         *,
         previous_codes: str | None,
         remaining_codes: str,
     ) -> bool:
         """Atomically replace recovery hashes after consuming one code."""
-        condition = (
-            User.otp_recovery_codes.is_(None)
-            if previous_codes is None
-            else User.otp_recovery_codes == previous_codes
+        if previous_codes is None:
+            condition, params = "otp_enabled = 1 AND otp_recovery_codes IS NULL", ()
+        else:
+            condition, params = "otp_enabled = 1 AND otp_recovery_codes = ?", (previous_codes,)
+        return await session.write(
+            _conditional_update,
+            user,
+            {"otp_recovery_codes": remaining_codes},
+            condition,
+            params,
         )
-        result = await session.execute(
-            update(User)
-            .where(User.id == user.id, User.otp_enabled.is_(True), condition)
-            .values(otp_recovery_codes=remaining_codes)
-        )
-        if result.rowcount:
-            user.otp_recovery_codes = remaining_codes
-        return bool(result.rowcount)
 
-    async def disable_otp(self, session: AsyncSession, user: User) -> bool:
+    async def disable_otp(self, session: DbSession, user: User) -> bool:
         """Remove every OTP credential and replay marker for a user."""
-        result = await session.execute(
-            update(User)
-            .where(User.id == user.id)
-            .values(
-                otp_secret=None,
-                otp_enabled=False,
-                otp_recovery_codes=None,
-                otp_last_verified_counter=None,
-            )
+        return await session.write(
+            _conditional_update,
+            user,
+            {
+                "otp_secret": None,
+                "otp_enabled": False,
+                "otp_recovery_codes": None,
+                "otp_last_verified_counter": None,
+            },
+            "1 = 1",
         )
-        if result.rowcount:
-            user.otp_secret = None
-            user.otp_enabled = False
-            user.otp_recovery_codes = None
-            user.otp_last_verified_counter = None
-        return bool(result.rowcount)
 
 
 user_repository = UserRepository()

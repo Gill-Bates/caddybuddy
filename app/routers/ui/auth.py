@@ -12,11 +12,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import (
     get_session_user,
     initialize_pending_otp_session,
@@ -64,7 +63,7 @@ def _captcha_context() -> dict[str, str]:
 
 async def _render_login_failure(
     request: Request,
-    session: AsyncSession,
+    session: DbSession,
     *,
     next_path: str,
     status_code: int = 403,
@@ -128,7 +127,7 @@ def _render_otp_challenge(
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def login_page(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     current_user = await get_session_user(request, session)
     if current_user is not None:
         return redirect_to("/")
@@ -153,7 +152,7 @@ async def login_page(request: Request, session: AsyncSession = Depends(get_db_se
 
 
 @router.post("/setup", dependencies=[Depends(rate_limit('10/minute'))])
-async def setup_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def setup_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     if await user_repository.exists_any(session):
         return redirect_to("/login")
 
@@ -217,7 +216,7 @@ async def setup_action(request: Request, session: AsyncSession = Depends(get_db_
     return redirect_to("/onboarding")
 
 
-async def _complete_login(request: Request, session: AsyncSession, user: User) -> None:
+async def _complete_login(request: Request, session: DbSession, user: User) -> None:
     """Record the login, start the browser session and flash the greeting."""
     await user_repository.update_last_login(session, user, datetime.now(UTC))
     initialize_user_session(request, user)
@@ -229,7 +228,7 @@ async def _complete_login(request: Request, session: AsyncSession, user: User) -
 
 
 @router.post("/login", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
-async def login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def login_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     form = await validated_csrf_form(request)
     username = str(form.get("username", "")).strip()
     password = str(form.get("password", ""))
@@ -307,7 +306,7 @@ async def otp_login_page(request: Request) -> Response:
 
 
 @router.post("/login/otp", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
-async def otp_login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def otp_login_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     challenge = _pending_otp_challenge(request)
     if challenge is None:
         return redirect_to("/login")

@@ -189,7 +189,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args):
                 return False
 
-        session = SimpleNamespace(begin_nested=lambda: _Savepoint())
+        session = SimpleNamespace(savepoint=lambda: _Savepoint())
         created_user = SimpleNamespace(id=1)
 
         with (
@@ -215,7 +215,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_ensure_default_admin_rejects_insecure_password(self) -> None:
-        session = SimpleNamespace(begin_nested=lambda: None)
+        session = SimpleNamespace(savepoint=lambda: None)
         for password in ("admin", "change-me", "short"):
             with (
                 self.subTest(password=password),
@@ -234,7 +234,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
                 return self
             async def __aexit__(self, *args):
                 return False
-        session = SimpleNamespace(begin_nested=lambda: _Savepoint())
+        session = SimpleNamespace(savepoint=lambda: _Savepoint())
         with (
             patch.object(auth_module.user_repository, "exists_any", new=AsyncMock(return_value=False)),
             patch.object(auth_module.AuthService, "hash_password", new=AsyncMock(return_value="h")) as hash_password,

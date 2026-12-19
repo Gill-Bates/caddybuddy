@@ -10,9 +10,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import redirect_to, render_template
 from app.services.caddyfile_manager import get_caddy_runtime_status
 from app.services.dashboard import get_dashboard_shell_metrics
@@ -28,7 +27,7 @@ router = APIRouter()
 @router.get("/home", response_class=HTMLResponse)
 async def home_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_user(request, session)
     if current_user is None:

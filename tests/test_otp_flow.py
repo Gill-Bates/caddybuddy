@@ -15,10 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.config.limiter import limiter
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.utils.hidden_captcha import CaptchaOutcome
 from tests.env_overrides import ModuleEnv, clear_auth_key_caches
 
@@ -26,11 +25,11 @@ _ENV = ModuleEnv()
 
 from fastapi.testclient import TestClient
 
-from app.models.base import Base
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.routers.ui.auth import router as auth_router
 from app.services.auth import auth_service
+from tests.db_support import create_test_session_factory
 from tests.totp_oracle import totp_code
 from tests.ui_test_app import build_ui_test_app, extract_csrf_token
 
@@ -62,10 +61,7 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "otp.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
+        self.session_factory = create_test_session_factory(database_path)
 
         self.clock = _FixedClock()
         self._clock_patcher = patch("app.utils.otp.time", new=SimpleNamespace(time=self.clock.time))
@@ -84,12 +80,12 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         self._clock_patcher.stop()
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
         get_settings.cache_clear()
         clear_auth_key_caches()
 
-    async def _load_user(self, session: AsyncSession) -> User:
+    async def _load_user(self, session: DbSession) -> User:
         user = await user_repository.get_by_id(session, self.user_id)
         assert user is not None
         return user

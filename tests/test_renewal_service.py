@@ -116,7 +116,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service._with_control_timeout(_hung_operation(), "Caddy restart")
 
     async def test_execute_progress_callback(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -138,7 +138,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             execute_mock.assert_called_once_with(["test.com"], progress_mock)
 
     async def test_execute_reports_lock_contention_but_propagates_unrelated_runtime_errors(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -170,7 +170,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service.execute(site, plan)
 
     async def test_execute_progress_callback_failure_is_non_fatal(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -199,7 +199,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         progress_mock.assert_awaited()
 
     async def test_execute_rejects_stale_plan(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -229,7 +229,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         lock_mock.assert_not_called()
 
     async def test_execute_uses_plan_scope_for_locking(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -459,7 +459,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         supervisor_mock.assert_not_awaited()
 
     async def test_execute_acquisition_sync_does_not_require_supervisor(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="acquisition_sync",
             reason="local_artifact_missing",

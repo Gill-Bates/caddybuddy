@@ -15,7 +15,6 @@ from urllib.parse import unquote, urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config.limiter import (
@@ -24,7 +23,12 @@ from app.config.limiter import (
     update_rate_limit_enabled,
 )
 from app.config.settings import Settings, get_settings
-from app.database.session import dispose_engine, get_session_factory, init_database
+from app.database.session import (
+    SessionFactory,
+    dispose_database,
+    get_session_factory,
+    init_database,
+)
 from app.dependencies.web import push_flash, render_template, safe_redirect_path
 from app.middleware.csrf import CSRFMiddleware, SecurityHeadersMiddleware
 from app.middleware.session import RequestAwareSessionMiddleware
@@ -95,7 +99,7 @@ def _startup_reconcile_is_retryable(error_code: str | None) -> bool:
     return error_code in _STARTUP_RECONCILE_RETRYABLE_ERROR_CODES
 
 
-async def _refresh_caddy_status(application: FastAPI, session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def _refresh_caddy_status(application: FastAPI, session_factory: SessionFactory) -> None:
     async with session_factory() as session:
         application.state.caddy_status = await get_caddy_runtime_status(session)
 
@@ -208,7 +212,7 @@ async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceededEr
 
 async def _run_caddy_startup_reconcile(
     application: FastAPI,
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: SessionFactory,
     settings: Settings,
 ) -> None:
     """Reconcile Caddy's running config with the stored configuration on startup.
@@ -298,7 +302,7 @@ async def _run_caddy_startup_reconcile(
 
 async def _reconcile_caddy_on_startup(
     application: FastAPI,
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: SessionFactory,
     settings: Settings,
 ) -> None:
     """Run startup reconciliation and isolate unexpected failures from shutdown."""
@@ -350,7 +354,7 @@ async def lifespan(application: FastAPI):
             application.state.caddy_reconcile_task = None
         await ssllabs_service.shutdown()
         await event_bus.shutdown()
-        await dispose_engine()
+        await dispose_database()
 
 
 def create_app() -> FastAPI:

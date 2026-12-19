@@ -10,10 +10,9 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
 from app.models.entities import SslLabsScan
 from app.repositories.ssllabs import active_scan_cutoff, ssllabs_repository
@@ -76,7 +75,7 @@ def _normalize_filter_grade(latest_scan: SslLabsScan | None, endpoints: list[dic
 @router.get("/ssl-labs", response_class=HTMLResponse)
 async def ssllabs_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_user(request, session)
     if current_user is None:
@@ -150,7 +149,7 @@ async def ssllabs_page(
 async def start_ssllabs_scan(
     request: Request,
     target_id: int = Path(gt=0),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -192,7 +191,7 @@ async def start_ssllabs_scan(
 async def update_ssllabs_schedule(
     request: Request,
     target_id: int = Path(gt=0),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_admin(request, session)
     if current_user is None:

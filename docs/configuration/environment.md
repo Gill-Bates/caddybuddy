@@ -12,7 +12,7 @@ Most runtime integration settings are managed in the web UI after onboarding. En
 | `HOST` | `0.0.0.0` | Listen address |
 | `PORT` | `8000` | Listen port |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated trusted proxy IP addresses or CIDR networks used for forwarded headers |
-| `DATABASE_URL` | `sqlite+aiosqlite:///data/caddybuddy.db` | SQLAlchemy database URL |
+| `DATABASE_URL` | `sqlite:///data/caddybuddy.db` | SQLite database URL (`sqlite:///` followed by a path inside `data/`) |
 | `CB_CADDY_CERTIFICATES_PATH` | Caddy default storage path | Certificate directory exposed to CaddyBuddy |
 
 Generate a session secret with:

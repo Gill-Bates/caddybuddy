@@ -14,11 +14,10 @@ from contextlib import suppress
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import require_admin_api_user, require_api_user
 from app.models.entities import User
 from app.schemas.system import (
@@ -70,7 +69,7 @@ async def healthcheck() -> HealthResponse:
 
 @router.get("/ready", response_model=HealthResponse)
 async def readiness(
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> HealthResponse:
     build_info = get_build_info()
     runtime_status = await get_caddy_runtime_status(session)
@@ -102,7 +101,7 @@ async def build_info() -> BuildInfoResponse:
 async def caddy_status(
     request: Request,
     _current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> CaddyStatusResponse:
     """Get current Caddy service status for dashboard badge refresh."""
     del request
@@ -118,7 +117,7 @@ async def caddy_status(
 @router.get("/dashboard/metrics", response_model=DashboardMetricsResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def dashboard_metrics(
     _current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> DashboardMetricsResponse:
     metrics = await get_dashboard_metrics(session)
     return DashboardMetricsResponse(
@@ -137,7 +136,7 @@ async def dashboard_metrics(
 async def dashboard_ssllabs_history(
     range_key: str | None = None,
     _current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> SslLabsRankHistoryResponse:
     """Return the per-host weekly SSL Labs rank timeseries for the dashboard chart."""
     history = await build_rank_history(session, range_key=range_key)
@@ -226,7 +225,7 @@ class SslLabsRegisterResponse(BaseModel):
 @router.get("/ssllabs/registration-status", response_model=SslLabsRegistrationStatusResponse, dependencies=[Depends(rate_limit('30/minute'))])
 async def ssllabs_registration_status(
     _current_user: User = Depends(require_admin_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> SslLabsRegistrationStatusResponse:
     """Check the SSL Labs email registration status."""
     settings = get_settings()
@@ -259,7 +258,7 @@ async def ssllabs_registration_status(
 async def ssllabs_register(
     request: Request,
     _current_user: User = Depends(require_admin_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> SslLabsRegisterResponse:
     """Register the configured email with SSL Labs API."""
     del request
@@ -319,7 +318,7 @@ async def ssllabs_register(
 async def ssllabs_refresh_status(
     request: Request,
     _current_user: User = Depends(require_admin_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> SslLabsRegistrationStatusResponse:
     """Force refresh the SSL Labs registration status (bypasses cache)."""
     del request
