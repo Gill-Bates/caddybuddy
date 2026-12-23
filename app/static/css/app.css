@@ -1440,6 +1440,17 @@ body.app-body--menu-open .app-sidebar {
     box-shadow: 0 10px 22px rgba(15, 118, 110, 0.1);
 }
 
+.cb-choice-card:has(.cb-choice-card__input:disabled) {
+    border-color: rgba(21, 34, 46, 0.12);
+    background: transparent;
+    box-shadow: none;
+    cursor: default;
+}
+
+.cb-choice-card:has(.cb-choice-card__input:disabled) .cb-choice-card__title {
+    color: var(--cb-muted);
+}
+
 .cb-choice-card__input {
     margin-top: 0.2rem;
 }

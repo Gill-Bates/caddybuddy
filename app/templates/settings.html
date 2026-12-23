@@ -747,30 +747,38 @@ ssllabs_retention_values else 0 %}
                         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                         <fieldset>
                             <legend class="form-label">Sign-in with an email code</legend>
-                            <div class="form-check mb-3">
-                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-off"
-                                    value="off" aria-describedby="mail-mode-off-help"
-                                    {% if mail_state.mode == 'off' %}checked{% endif %}>
-                                <label class="form-check-label" for="mail-mode-off">Off</label>
-                                <div class="form-text" id="mail-mode-off-help">Sign-in uses the password only, plus the
-                                    authenticator app for accounts that turned it on.</div>
-                            </div>
-                            <div class="form-check mb-3">
-                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-second-factor"
-                                    value="second_factor" aria-describedby="mail-mode-second-factor-help"
-                                    {% if mail_state.mode == 'second_factor' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
-                                <label class="form-check-label" for="mail-mode-second-factor">Email PIN after password</label>
-                                <div class="form-text" id="mail-mode-second-factor-help">Accounts that turn it on enter
-                                    a six-digit code from an email after the password. It is optional for each account.
-                                    Leaving this mode removes the email PIN from every account.</div>
-                            </div>
-                            <div class="form-check mb-3">
-                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-login"
-                                    value="login" aria-describedby="mail-mode-login-help"
-                                    {% if mail_state.mode == 'login' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
-                                <label class="form-check-label" for="mail-mode-login">Email PIN sign-in</label>
-                                <div class="form-text" id="mail-mode-login-help">The sign-in page offers a code by email
-                                    instead of the password. Password sign-in stays available.</div>
+                            <div class="cb-choice-cards mb-3">
+                                <label class="cb-choice-card">
+                                    <input class="form-check-input cb-choice-card__input" type="radio" name="mode"
+                                        id="mail-mode-off" value="off" aria-labelledby="mail-mode-off-title"
+                                        aria-describedby="mail-mode-off-help"
+                                        {% if mail_state.mode == 'off' %}checked{% endif %}>
+                                    <span class="cb-choice-card__copy">
+                                        <span class="cb-choice-card__title" id="mail-mode-off-title">Off</span>
+                                        <span class="cb-choice-card__hint" id="mail-mode-off-help">Sign-in uses the password only, plus the authenticator app for accounts that turned it on.</span>
+                                    </span>
+                                </label>
+                                <label class="cb-choice-card">
+                                    <input class="form-check-input cb-choice-card__input" type="radio" name="mode"
+                                        id="mail-mode-second-factor" value="second_factor" aria-labelledby="mail-mode-second-factor-title"
+                                        aria-describedby="mail-mode-second-factor-help"
+                                        {% if mail_state.mode == 'second_factor' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
+                                    <span class="cb-choice-card__copy">
+                                        <span class="cb-choice-card__title" id="mail-mode-second-factor-title">Email PIN after password</span>
+                                        <span class="cb-choice-card__hint" id="mail-mode-second-factor-help">Accounts that turn it on enter a six-digit code from an email after the password. It is optional for
+                                            each account. Leaving this mode removes the email PIN from every account.</span>
+                                    </span>
+                                </label>
+                                <label class="cb-choice-card">
+                                    <input class="form-check-input cb-choice-card__input" type="radio" name="mode"
+                                        id="mail-mode-login" value="login" aria-labelledby="mail-mode-login-title"
+                                        aria-describedby="mail-mode-login-help"
+                                        {% if mail_state.mode == 'login' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
+                                    <span class="cb-choice-card__copy">
+                                        <span class="cb-choice-card__title" id="mail-mode-login-title">Email PIN sign-in</span>
+                                        <span class="cb-choice-card__hint" id="mail-mode-login-help">The sign-in page offers a code by email instead of the password. Password sign-in stays available.</span>
+                                    </span>
+                                </label>
                             </div>
                         </fieldset>
                         <p class="form-text" id="mail-pin-totp-note">Accounts that use two-factor with an authenticator
