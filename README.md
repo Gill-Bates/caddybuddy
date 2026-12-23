@@ -49,20 +49,20 @@
 | **Caddyfile** | Editor for the managed configuration with syntax validation and deployment through the Admin API |
 | **Certificates** | Certificate state and remaining validity per domain, with renewal actions |
 | **SSL Labs** | Assessments on demand or on a weekly or monthly schedule, with grade history |
-| **Security** | CSRF protection, invisible anti-bot checks, rate limiting, passkeys (WebAuthn), optional two-factor authentication (TOTP), and Admin API targets limited to loopback and private addresses |
+| **Security** | CSRF protection, invisible anti-bot checks, bounded rate limiting, passkeys (WebAuthn), optional TOTP or email-PIN authentication, and constrained private Caddy Admin API targets |
 
 ---
 
 ## 🚀 Getting Started
 
 ```bash
-export CB_SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
+export SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
 docker compose -f docker/docker-compose.yaml up -d
 ```
 
 The Compose file mounts `/etc/caddy/Caddyfile` and Caddy's certificate storage `/var/lib/caddy/.local/share/caddy`; both must exist on the host before the start, see the [Quick Start](https://gill-bates.github.io/caddybuddy/getting-started/quick-start/).
 
-Generate the secret once and store it safely. Reuse it with the existing data directory: it also protects password hashes and TOTP secrets, so a changed value can lock existing users out.
+Generate the secret once and store it safely. Reuse it with the existing data directory: unless a separate password pepper is configured, it also protects passwords, second-factor material and stored SMTP credentials. Changing it can lock existing users out.
 
 Open `http://127.0.0.1:8000`, create the initial administrator account, and complete the onboarding wizard. After onboarding, CaddyBuddy owns the active Caddy configuration; do not edit the managed Caddyfile with another tool at the same time.
 

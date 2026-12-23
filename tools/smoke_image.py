@@ -2,6 +2,7 @@
 #
 # tools/smoke_image.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Smoke-test a locally built CaddyBuddy image against a mock Caddy admin API.
@@ -137,7 +138,7 @@ def smoke(image: str, arch: str, platform: str, version: str) -> None:
             "--network",
             network,
             "-e",
-            "CB_SECRET_KEY=ci-smoke-test-key-not-for-production",
+            "SECRET_KEY=ci-smoke-test-key-not-for-production",
             "-e",
             "LOG_LEVEL=DEBUG",
             "-v",

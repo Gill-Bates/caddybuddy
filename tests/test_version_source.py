@@ -2,6 +2,7 @@
 #
 # tests/test_version_source.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """pyproject.toml is the single source of truth for the release version.
@@ -57,17 +58,14 @@ class VersionSourceTests(unittest.TestCase):
             with self.subTest(dependency=requirement):
                 parsed = Requirement(requirement)
                 if parsed.url is not None:
-                    self.assertRegex(parsed.url, r"@gillbates-[a-z-]+-v\d+\.\d+\.\d+#subdirectory=")
+                    self.assertRegex(parsed.url, r"@gillbates-[a-z0-9-]+-v\d+\.\d+\.\d+#subdirectory=")
                     continue
                 self.assertEqual([spec.operator for spec in parsed.specifier], ["=="])
                 self.assertNotIn("*", str(parsed.specifier))
 
     def test_runtime_dependencies_cover_the_web_stack(self) -> None:
-        names = {
-            req.split("==")[0].split(">=")[0].split("[")[0].strip()
-            for req in _pyproject()["project"]["dependencies"]
-        }
-        for required in ("fastapi", "uvicorn", "jinja2", "sqlalchemy"):
+        names = {Requirement(req).name for req in _pyproject()["project"]["dependencies"]}
+        for required in ("fastapi", "uvicorn", "jinja2", "gillbates-sqlite-toolkit"):
             with self.subTest(dependency=required):
                 self.assertIn(required, names)
 

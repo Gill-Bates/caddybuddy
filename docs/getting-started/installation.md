@@ -20,7 +20,7 @@ It mounts:
 Pull and start the image:
 
 ```bash
-export CB_SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
+export SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
 docker compose -f docker/docker-compose.yaml pull
 docker compose -f docker/docker-compose.yaml up -d
 ```
@@ -50,3 +50,11 @@ docker compose -f docker/docker-compose.yaml up -d --force-recreate
 ```
 
 Persist and back up the Compose example's `docker/data` directory before upgrading.
+
+### Upgrading to 1.6.3
+
+- `CB_SECRET_KEY` is now `SECRET_KEY` and `CB_CADDY_CERTIFICATES_PATH` is now `CADDY_CERTIFICATES_PATH`; the old names are ignored. Rename them in your shell, `docker/.env`, and your own Compose file, or take over the current `docker/docker-compose.yaml`. Keep the secret value unchanged.
+- Log lines use a new single-line format, `<time> | <level> | caddybuddy | <message>`. Adjust your own Fail2Ban or CrowdSec filters; see [Failed-login monitoring](../operations/security.md#failed-login-monitoring).
+- The Caddy Admin API address must be `localhost`, `host.docker.internal`, `caddy`, a loopback address, or a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`). Other addresses are refused.
+- If you set `DATABASE_URL` yourself, it must start with `sqlite:///`. The former `sqlite+aiosqlite:///` form is rejected at startup. Existing database files stay usable.
+- Existing two-factor recovery codes still work once each in 1.6.3. Codes issued before 1.6.3 are scheduled to stop working in 1.7.0. Replace them beforehand by disabling and enabling two-factor authentication, then securely saving the new codes.

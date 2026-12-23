@@ -100,6 +100,12 @@
                 </button>
             </form>
 
+            {% if mail_pin_login_available %}
+            <div class="auth-alt">
+                <p class="auth-alt__divider"><span class="auth-alt__divider-text">or</span></p>
+                <a class="btn btn-outline-secondary w-100" href="{{ request.app.url_path_for('pin_login_page') }}">Sign in with an email code</a>
+            </div>
+            {% endif %}
             {% set passkey_start_url = optional_url_path_for(request, 'start_passkey_login') %}
             {% set passkey_finish_url = optional_url_path_for(request, 'finish_passkey_login') %}
             {% if passkey_login_available and passkey_start_url and passkey_finish_url %}

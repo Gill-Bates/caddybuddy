@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/views.test.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import assert from 'node:assert/strict';
@@ -64,4 +65,9 @@ test('modal views open every app modal on their own reduced device matrix', () =
     assert.deepEqual(devicesFor('#maintenancePagePreviewModal'), new Set(['desktop', 'mobile']));
     assert.ok(VIEWS.every((view) => !('devices' in view)));
     assert.equal(VIEWS.find((view) => view.modal === '#addPasskeyModal').tab, '#settingsPasskeyTab');
+});
+
+test('the collapsed create-site form is expanded in its own inline view', () => {
+    const expanded = VIEWS.filter((view) => view.tab === '[data-site-form-toggle]');
+    assert.deepEqual(new Set(expanded.map((view) => view.device)), new Set(['desktop', 'large-desktop', 'tablet', 'laptop']));
 });

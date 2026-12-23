@@ -2,6 +2,7 @@
 #
 # tools/pyproject-deps.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Print one optional dependency group from pyproject.toml for pip consumers.

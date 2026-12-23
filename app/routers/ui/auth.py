@@ -2,6 +2,7 @@
 #
 # app/routers/ui/auth.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -12,15 +13,16 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import (
     get_session_user,
     initialize_pending_otp_session,
+    initialize_pending_pin_session,
     initialize_user_session,
+    pending_pin_challenge,
     push_flash,
     redirect_to,
     render_template,
@@ -31,10 +33,13 @@ from app.repositories.users import user_repository
 from app.services.auth import (
     PASSWORD_MIN_LENGTH,
     PASSWORD_POLICY_MESSAGE,
+    SecondFactor,
     WeakPasswordError,
     auth_service,
 )
+from app.services.mail_pin import StartResult, start_second_factor
 from app.services.passkeys import passkey_service
+from app.services.runtime_settings import MailPinMode, get_mail_pin_mode
 from app.utils.hidden_captcha import (
     HONEYPOT_FIELD_NAME,
     CaptchaOutcome,
@@ -51,6 +56,8 @@ _MAX_USERNAME_LENGTH = 50
 _MAX_PASSWORD_LENGTH = 4096
 _MAX_OTP_CODE_LENGTH = 64
 _OTP_CHALLENGE_TTL_SECONDS = 180
+_PIN_DELIVERY_FAILED_MESSAGE = "We could not send the sign-in code. Try again later."
+_PIN_RATE_LIMITED_MESSAGE = "Too many codes were requested. Try again in a few minutes."
 _CAPTCHA_REJECTED_MESSAGE = "We couldn't verify your submission. Please reload the page and try again."
 
 
@@ -64,7 +71,7 @@ def _captcha_context() -> dict[str, str]:
 
 async def _render_login_failure(
     request: Request,
-    session: AsyncSession,
+    session: DbSession,
     *,
     next_path: str,
     status_code: int = 403,
@@ -80,6 +87,7 @@ async def _render_login_failure(
             "auth_error": True,
             "auth_error_message": message,
             "passkey_login_available": await passkey_service.any_registered(session),
+            "mail_pin_login_available": await get_mail_pin_mode(session) is MailPinMode.LOGIN,
             "password_policy_min_length": PASSWORD_MIN_LENGTH,
             "password_policy_message": PASSWORD_POLICY_MESSAGE,
             **_captcha_context(),
@@ -128,12 +136,14 @@ def _render_otp_challenge(
 
 
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def login_page(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     current_user = await get_session_user(request, session)
     if current_user is not None:
         return redirect_to("/")
     if _pending_otp_challenge(request) is not None:
         return redirect_to("/login/otp")
+    if pending_pin_challenge(request) is not None:
+        return redirect_to("/login/pin")
     setup_mode = not await user_repository.exists_any(session)
     safe_next_url = safe_next(str(request.query_params.get("next", "/")) or "/")
     return render_template(
@@ -145,6 +155,7 @@ async def login_page(request: Request, session: AsyncSession = Depends(get_db_se
             "setup_mode": setup_mode,
             "setup_username": get_settings().default_admin_username if setup_mode else "",
             "passkey_login_available": not setup_mode and await passkey_service.any_registered(session),
+            "mail_pin_login_available": not setup_mode and await get_mail_pin_mode(session) is MailPinMode.LOGIN,
             "password_policy_min_length": PASSWORD_MIN_LENGTH,
             "password_policy_message": PASSWORD_POLICY_MESSAGE,
             **_captcha_context(),
@@ -153,7 +164,7 @@ async def login_page(request: Request, session: AsyncSession = Depends(get_db_se
 
 
 @router.post("/setup", dependencies=[Depends(rate_limit('10/minute'))])
-async def setup_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def setup_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     if await user_repository.exists_any(session):
         return redirect_to("/login")
 
@@ -217,7 +228,7 @@ async def setup_action(request: Request, session: AsyncSession = Depends(get_db_
     return redirect_to("/onboarding")
 
 
-async def _complete_login(request: Request, session: AsyncSession, user: User) -> None:
+async def _complete_login(request: Request, session: DbSession, user: User) -> None:
     """Record the login, start the browser session and flash the greeting."""
     await user_repository.update_last_login(session, user, datetime.now(UTC))
     initialize_user_session(request, user)
@@ -229,7 +240,7 @@ async def _complete_login(request: Request, session: AsyncSession, user: User) -
 
 
 @router.post("/login", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
-async def login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def login_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     form = await validated_csrf_form(request)
     username = str(form.get("username", "")).strip()
     password = str(form.get("password", ""))
@@ -290,9 +301,30 @@ async def login_action(request: Request, session: AsyncSession = Depends(get_db_
             session,
             next_path=next_path,
         )
-    if user.otp_enabled:
+    second_factor = await auth_service.required_second_factor(session, user)
+    if second_factor is SecondFactor.TOTP:
         initialize_pending_otp_session(request, user, next_path=safe_next(next_path))
         return redirect_to("/login/otp")
+    if second_factor is SecondFactor.MAIL_PIN:
+        start = await start_second_factor(session, user)
+        if start is StartResult.DELIVERY_FAILED:
+            return await _render_login_failure(
+                request,
+                session,
+                next_path=next_path,
+                status_code=503,
+                message=_PIN_DELIVERY_FAILED_MESSAGE,
+            )
+        if start is StartResult.RATE_LIMITED:
+            return await _render_login_failure(
+                request,
+                session,
+                next_path=next_path,
+                status_code=429,
+                message=_PIN_RATE_LIMITED_MESSAGE,
+            )
+        initialize_pending_pin_session(request, kind="second_factor", next_path=safe_next(next_path), user=user)
+        return redirect_to("/login/pin")
     await _complete_login(request, session, user)
     return redirect_to(safe_next(next_path))
 
@@ -307,7 +339,7 @@ async def otp_login_page(request: Request) -> Response:
 
 
 @router.post("/login/otp", dependencies=[Depends(rate_limit('5/minute')), Depends(rate_limit('20/hour'))])
-async def otp_login_action(request: Request, session: AsyncSession = Depends(get_db_session)) -> Response:
+async def otp_login_action(request: Request, session: DbSession = Depends(get_db_session)) -> Response:
     challenge = _pending_otp_challenge(request)
     if challenge is None:
         return redirect_to("/login")

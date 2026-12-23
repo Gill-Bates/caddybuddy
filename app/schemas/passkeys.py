@@ -2,6 +2,7 @@
 #
 # app/schemas/passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """API contract for the WebAuthn (passkey) ceremony endpoints."""

@@ -1,10 +1,10 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-15 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # codemirror
 
 ## Purpose
-Builds the CodeMirror 6 editor used by the Caddyfile editor page (`app/routers/ui/caddyfile.py` / `app/templates/caddyfile.html`) into a single bundled JS file consumed by the app.
+Builds the CodeMirror 6 editor used by both Sites and Caddyfile into a single browser bundle.
 
 ## Key Files
 | File | Description |
@@ -15,11 +15,11 @@ Builds the CodeMirror 6 editor used by the Caddyfile editor page (`app/routers/u
 ## For AI Agents
 
 ### Working In This Directory
-- The build **output** lives in `app/static/vendor/codemirror/` — that file is generated, not hand-edited. After changing anything here, run `npm run build` (from this directory) and commit the regenerated bundle alongside the source change.
+- The build **output** lives in `app/static/vendor/codemirror/` — that file is generated, not hand-edited. After changing editor sources, run `npm run build` from this directory and keep the regenerated bundle with the change. Commit only when requested.
 - This package is pinned (exact versions in `package.json`, unlike `ui-lint/` which uses `"latest"`) — bump versions deliberately, not incidentally.
 
 ### Testing Requirements
-- Run `npm run build`, then run `.venv/bin/python -m pytest tests/test_ui_caddyfile.py` from the repository root. This package has no test script of its own; the bundled brace scanner (`app/static/js/caddy-editor-braces.js`) is covered by `tests/test_caddy_editor_braces.mjs` (`node --test tests/test_caddy_editor_braces.mjs`).
+- Run `npm run build`, then `uv run --no-sync python -m pytest tests/test_ui_caddyfile.py tests/test_ui_sites.py` from the repository root. The brace scanner is covered by `node --test tests/test_caddy_editor_braces.mjs`. Verify Validate → Save synchronization in a browser when changing editor events.
 
 ## Dependencies
 

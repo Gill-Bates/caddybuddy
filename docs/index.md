@@ -3,7 +3,7 @@ hide:
   - navigation
 ---
 
-# CaddyBuddy
+# CaddyBuddy { .hero-title }
 
 <div class="hero" markdown>
 
@@ -55,7 +55,7 @@ Manage one Caddy installation through a focused web interface for sites, configu
 
 -   :material-lock-check: **Protected administration**
 
-    Password, two-factor, and passkey sign-in, rate limiting, and constrained Caddy Admin targets are built in.
+    Passwords, passkeys, TOTP and email-code sign-in, bounded rate limiting, and constrained Caddy Admin targets are built in.
 
     [Security guidance](operations/security.md)
 

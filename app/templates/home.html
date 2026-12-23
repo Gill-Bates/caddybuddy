@@ -59,7 +59,8 @@
     </div>
 
     <section class="metric-grid" aria-label="Key metrics">
-        <article class="metric-card hero-metric hero-metric--domains">
+        <a class="metric-card hero-metric hero-metric--domains text-decoration-none text-reset"
+            href="{{ request.app.url_path_for('sites_page') }}">
             <div class="hero-metric__main">
                 <span class="hero-metric__icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="currentColor" focusable="false">
@@ -73,8 +74,9 @@
                             class="metric-card__total">/{{ metrics.domain_count or 0 }}</span></strong>
                 </div>
             </div>
-        </article>
-        <article class="metric-card hero-metric hero-metric--valid">
+        </a>
+        <a class="metric-card hero-metric hero-metric--valid text-decoration-none text-reset"
+            href="{{ request.app.url_path_for('sites_page') }}">
             <div class="hero-metric__main">
                 <span class="hero-metric__icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="currentColor" focusable="false">
@@ -89,8 +91,9 @@
                         }}</strong>
                 </div>
             </div>
-        </article>
-        <article class="metric-card hero-metric hero-metric--expired">
+        </a>
+        <a class="metric-card hero-metric hero-metric--expired text-decoration-none text-reset"
+            href="{{ request.app.url_path_for('sites_page') }}">
             <div class="hero-metric__main">
                 <span class="hero-metric__icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="currentColor" focusable="false">
@@ -106,7 +109,7 @@
                         }}</strong>
                 </div>
             </div>
-        </article>
+        </a>
     </section>
 
     <section class="card ssllabs-history-card ssllabs-history-card--loading mt-4" aria-label="SSL Labs rank history"

@@ -2,6 +2,7 @@
 #
 # tests/test_passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -15,16 +16,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.config.limiter import limiter
 from app.config.settings import get_settings
 from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
     {
-        "CB_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
+        "SECRET_KEY": "unit-test-secret-key-for-testing",
     }
 )
 
@@ -34,10 +32,11 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.database.session import get_db_session
 from app.dependencies.web import require_api_user
-from app.models.base import Base
 from app.repositories.passkeys import DuplicatePasskeyError, passkey_repository
 from app.repositories.users import user_repository
 from app.routers.passkeys import router as passkeys_router
+from app.services.auth import SecondFactor
+from app.services.mail_pin import StartResult
 from app.services.passkeys import (
     PasskeyChallengeError,
     PasskeyVerificationError,
@@ -46,6 +45,7 @@ from app.services.passkeys import (
     parse_transports,
     passkey_service,
 )
+from tests.db_support import create_test_session_factory
 
 
 def tearDownModule() -> None:
@@ -60,10 +60,7 @@ def _client_data(challenge: object) -> str:
 class PasskeyRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{Path(self._temp_dir.name) / 'passkeys.db'}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
+        self.session_factory = create_test_session_factory(Path(self._temp_dir.name) / 'passkeys.db')
         self.now = datetime.now(UTC)
         async with self.session_factory() as session:
             owner = await user_repository.create(session, username="owner", email=None, password_hash="$2b$12$" + "a" * 53)
@@ -73,7 +70,7 @@ class PasskeyRepositoryTests(unittest.IsolatedAsyncioTestCase):
         self.other_id = other.id
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def _store_challenge(self, challenge: str, *, ceremony: str, expires_in: int = 300) -> None:
@@ -311,6 +308,7 @@ class PasskeyLoginRouteTests(unittest.TestCase):
             password_hash="hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
 
@@ -323,6 +321,33 @@ class PasskeyLoginRouteTests(unittest.TestCase):
         self.assertEqual(session_data["otp_pending_next"], "/sites")
         update_last_login.assert_not_awaited()
 
+    def test_passkey_login_with_mail_pin_sends_a_code_and_defers_the_session(self) -> None:
+        user = SimpleNamespace(id=1, username="admin", password_hash="hash", otp_secret=None, otp_enabled=False,
+                               mail_pin_enabled=True, is_active=True)
+        with (
+            patch("app.routers.passkeys.auth_service.required_second_factor", new=AsyncMock(return_value=SecondFactor.MAIL_PIN)),
+            patch("app.routers.passkeys.start_second_factor", new=AsyncMock(return_value=StartResult.SENT)),
+        ):
+            response, session_data, update_last_login = self._finish_login(user)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["redirect_url"], "/login/pin")
+        self.assertNotIn("user_id", session_data)
+        self.assertEqual((session_data["pin_pending_kind"], session_data["pin_pending_user_id"]), ("second_factor", 1))
+        self.assertEqual(session_data["pin_pending_next"], "/sites")
+        update_last_login.assert_not_awaited()
+    def test_passkey_login_fails_closed_when_the_code_cannot_be_sent(self) -> None:
+        user = SimpleNamespace(id=1, username="admin", password_hash="hash", otp_secret=None, otp_enabled=False,
+                               mail_pin_enabled=True, is_active=True)
+        for result in (StartResult.DELIVERY_FAILED, StartResult.RATE_LIMITED):
+            with (
+                self.subTest(result=result),
+                patch("app.routers.passkeys.auth_service.required_second_factor", new=AsyncMock(return_value=SecondFactor.MAIL_PIN)),
+                patch("app.routers.passkeys.start_second_factor", new=AsyncMock(return_value=result)),
+            ):
+                response, session_data, update_last_login = self._finish_login(user)
+            self.assertEqual(response.status_code, 503)
+            self.assertFalse({"user_id", "pin_pending_kind"} & set(session_data))
+            update_last_login.assert_not_awaited()
     def test_passkey_login_without_totp_issues_a_session_and_sanitizes_next(self) -> None:
         user = SimpleNamespace(
             id=1,
@@ -330,6 +355,7 @@ class PasskeyLoginRouteTests(unittest.TestCase):
             password_hash="hash",
             otp_secret=None,
             otp_enabled=False,
+            mail_pin_enabled=False,
             is_active=True,
         )
 

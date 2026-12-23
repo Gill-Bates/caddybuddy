@@ -1,6 +1,7 @@
 //
 // app/static/js/app-forms.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (() => {
@@ -627,10 +628,11 @@
                 }
             });
 
-            // The browser restores the hidden value to its default on reset; rebuild the chips from it.
+            // Browsers may restore the live value on Back, so reset uses the server-rendered one.
+            const loadedValue = hiddenInput.dataset.loadedValue || "";
             container.closest("form")?.addEventListener("reset", () => {
                 queueMicrotask(() => {
-                    domains = [...new Set(splitDomainTokenInput(hiddenInput.defaultValue)
+                    domains = [...new Set(splitDomainTokenInput(loadedValue)
                         .map((token) => normalizeDomainToken(token))
                         .filter((token) => token !== null))];
                     setError("");
@@ -869,6 +871,74 @@
         setButtonInteractionState(saveButton, hasChanges && hasRequiredValues && validationMatchesCurrentState);
     };
 
+    const initializeSiteCreatePanel = (form) => {
+        const panel = form.closest(".sites-form-panel");
+        const toggle = panel?.querySelector("[data-site-form-toggle]");
+        if (!(panel instanceof HTMLElement) || !(toggle instanceof HTMLButtonElement)) {
+            return;
+        }
+
+        // Compared with empty, not the initial state: the browser may restore a draft before this runs.
+        const hasDraft = () => {
+            const fields = readSiteConfigFields(form);
+            const pendingDomain = form.querySelector("[data-domain-tag-entry]")?.value.trim();
+            return Boolean(fields.siteName || fields.domain || fields.caddyDirectives || pendingDomain)
+                || fields.enabled !== "true";
+        };
+        const isCollapsed = () => panel.classList.contains("is-collapsed");
+        const refreshToggle = () => {
+            toggle.setAttribute("aria-expanded", isCollapsed() ? "false" : "true");
+            if (!isCollapsed()) {
+                toggle.textContent = "Hide form";
+            } else if (form.dataset.validationState === "invalid" && hasDraft()) {
+                toggle.textContent = "Show form (validation failed)";
+            } else {
+                toggle.textContent = hasDraft() ? "Show unsaved draft" : "Show form";
+            }
+        };
+        const setCollapsed = (collapsed) => {
+            panel.classList.toggle("is-collapsed", collapsed);
+            refreshToggle();
+        };
+        const revealDraft = () => {
+            if (hasDraft()) {
+                setCollapsed(false);
+            }
+        };
+
+        toggle.hidden = false;
+        toggle.addEventListener("click", () => setCollapsed(!isCollapsed()));
+        form.addEventListener("reset", () => window.setTimeout(refreshToggle));
+        // Validation can finish after the panel was collapsed.
+        new MutationObserver(refreshToggle).observe(form, { attributeFilter: ["data-validation-state"] });
+        window.addEventListener("pageshow", revealDraft);
+        window.matchMedia("(max-width: 767.98px)").addEventListener("change", revealDraft);
+        setCollapsed(!hasDraft() && window.location.hash !== "#form-panel");
+    };
+
+    const initializeSitePresets = (form) => {
+        const group = form.querySelector("[data-site-presets]");
+        const directives = form.elements.namedItem("caddy_directives");
+        if (!(group instanceof HTMLElement) || !(directives instanceof HTMLTextAreaElement)) {
+            return;
+        }
+
+        const buttons = Array.from(group.querySelectorAll("[data-site-preset]"));
+        const presets = new Set(buttons.map((button) => button.dataset.sitePreset));
+        group.hidden = false;
+        for (const button of buttons) {
+            button.addEventListener("click", () => {
+                const current = directives.value.trim();
+                if (current && !presets.has(current)) {
+                    App.pushInlineFlash("warning", "Clear the config before applying a preset.");
+                    return;
+                }
+                directives.value = button.dataset.sitePreset || "";
+                directives.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+        }
+    };
+
     App.initializeSiteConfigForms = () => {
         for (const form of document.querySelectorAll("form[data-site-config-form]")) {
             if (!(form instanceof HTMLFormElement) || form.dataset.siteConfigInitialized === "true") {
@@ -892,6 +962,12 @@
 
             form.addEventListener("input", syncFormState);
             form.addEventListener("change", syncFormState);
+            // A click runs microtasks before the values reset, so the code editor is synced in a later task.
+            form.addEventListener("reset", () => window.setTimeout(() => {
+                form.dataset.validationState = "unvalidated";
+                form.elements.namedItem("caddy_directives")?.dispatchEvent(new Event("input", { bubbles: true }));
+                syncFormState();
+            }));
             form.addEventListener("submit", (event) => {
                 const submitter = event.submitter;
                 if (!(submitter instanceof HTMLElement)) {
@@ -920,6 +996,8 @@
             });
 
             syncFormState();
+            initializeSitePresets(form);
+            initializeSiteCreatePanel(form);
         }
     };
 
@@ -970,7 +1048,21 @@
                     const td = document.createElement("td");
                     td.colSpan = 4;
                     td.className = "text-center text-body-secondary py-4";
-                    td.textContent = "No sites match your search.";
+                    const message = document.createElement("span");
+                    message.textContent = "No sites match your search or filter.";
+                    const clearButton = document.createElement("button");
+                    clearButton.type = "button";
+                    clearButton.className = "btn btn-sm btn-outline-secondary ms-2";
+                    clearButton.textContent = "Clear";
+                    clearButton.addEventListener("click", () => {
+                        input.value = "";
+                        if (stateFilter instanceof HTMLSelectElement) {
+                            stateFilter.value = "";
+                        }
+                        applyFilter();
+                        input.focus();
+                    });
+                    td.append(message, clearButton);
                     emptyRow.append(td);
                     tbody.append(emptyRow);
                 }

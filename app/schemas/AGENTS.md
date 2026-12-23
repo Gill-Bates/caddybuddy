@@ -1,10 +1,10 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-16 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # schemas
 
 ## Purpose
-Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/routers/caddy_api.py`). Kept separate from `app/models/` (SQLAlchemy ORM entities) so wire format can evolve independently of storage schema.
+Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/routers/caddy_api.py`). Kept separate from `app/models/` (dataclass row models) so wire format can evolve independently of storage schema.
 
 ## Key Files
 | File | Description |
@@ -22,7 +22,7 @@ Pydantic request/response models for the JSON API (`app/routers/api.py`, `app/ro
 - Changing a field here is a wire-format/API-contract change — check both the router that uses it and any JS/template consumers (e.g. dashboard chart data) before renaming or removing fields.
 
 ### Testing Requirements
-- Exercised via the router tests (`tests/test_api_router.py`, `test_caddy_api.py`, `test_caddy_api_sites.py`) rather than standalone schema tests.
+- Exercised via router tests (`tests/test_api_router.py`, `test_caddy_api.py`, `test_caddy_api_sites.py`, `test_passkeys.py`) rather than standalone schema tests.
 
 ### Common Patterns
 - Plain `pydantic.BaseModel` subclasses, typically with `response_model=` wired up in the corresponding router.

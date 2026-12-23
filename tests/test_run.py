@@ -2,6 +2,7 @@
 #
 # tests/test_run.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -14,19 +15,7 @@ import run as run_module
 
 
 class RunModuleTests(unittest.TestCase):
-    def test_server_handle_exit_requests_event_bus_shutdown(self) -> None:
-        server = object.__new__(run_module.CaddyBuddyServer)
-
-        with (
-            patch.object(run_module.event_bus, "request_shutdown") as request_shutdown,
-            patch("uvicorn.Server.handle_exit") as super_handle_exit,
-        ):
-            run_module.CaddyBuddyServer.handle_exit(server, 2, None)
-
-        request_shutdown.assert_called_once_with()
-        super_handle_exit.assert_called_once_with(2, None)
-
-    def test_main_uses_custom_server_class(self) -> None:
+    def test_main_runs_uvicorn_server(self) -> None:
         settings = SimpleNamespace(
             host="127.0.0.1",
             port=8000,
@@ -41,9 +30,9 @@ class RunModuleTests(unittest.TestCase):
             patch.object(run_module, "get_settings", return_value=settings),
             patch.object(run_module, "print_banner_once"),
             patch.object(run_module.os.environ, "get", return_value="1"),
-            patch.object(run_module, "CaddyBuddyServer", return_value=fake_server) as server_class,
+            patch.object(run_module.uvicorn, "Server", return_value=fake_server) as server_class,
             patch.object(run_module.uvicorn, "Config", return_value=SimpleNamespace()) as config_class,
-            patch.object(run_module, "build_log_config", return_value={"version": 1}),
+            patch.object(run_module, "setup_logging"),
         ):
             run_module.main()
 
@@ -65,9 +54,9 @@ class RunModuleTests(unittest.TestCase):
             patch.object(run_module, "get_settings", return_value=settings),
             patch.object(run_module, "print_banner_once"),
             patch.object(run_module.os.environ, "get", return_value="1"),
-            patch.object(run_module, "CaddyBuddyServer", return_value=fake_server) as server_class,
+            patch.object(run_module.uvicorn, "Server", return_value=fake_server) as server_class,
             patch.object(run_module.uvicorn, "Config", return_value=SimpleNamespace()) as config_class,
-            patch.object(run_module, "build_log_config", return_value={"version": 1}),
+            patch.object(run_module, "setup_logging"),
         ):
             run_module.main()
 

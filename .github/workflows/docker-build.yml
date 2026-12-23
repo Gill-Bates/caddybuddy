@@ -2,7 +2,7 @@
 # .github/workflows/docker-build.yml
 # Purpose: tag release - gate, build and scan each architecture from the ci.yml wheels, publish
 #   and attest the multi-arch index, then clean up registry objects and replace the GitHub Release.
-# Related: ci.yml (release gate and wheels), security.yml (manual rescan), docs-build.yml (Pages).
+# Related: ci.yml (release gate and wheels), docs-build.yml (Pages).
 #
 name: Docker Multi-Arch Build
 run-name: docker-build-${{ github.run_number }}
@@ -27,7 +27,7 @@ env:
 jobs:
   meta:
     name: Validate build metadata
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -80,7 +80,7 @@ jobs:
   registry-snapshot:
     name: Record registry state
     needs: meta
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -323,7 +323,7 @@ jobs:
       !cancelled() &&
       needs.build.result == 'success' &&
       needs.lint-test.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -399,7 +399,7 @@ jobs:
   attest:
     name: Attest image index
     needs: [meta, create-manifest]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Only this job gets the attestation scopes. No storage record: those exist only
     # for organization-owned repositories, and this repository is user-owned.
@@ -457,7 +457,7 @@ jobs:
     name: Remove architecture fragment tags
     needs: [meta, build, create-manifest]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -511,7 +511,7 @@ jobs:
       needs.attest.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       needs.create-manifest.outputs.latest_published == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Deletion is verified with polling loops, so cap the total runtime.
     timeout-minutes: 30
     permissions:
@@ -548,7 +548,7 @@ jobs:
       needs.attest.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       needs.cleanup-dockerhub-tags.result != 'failure'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       VERSION: ${{ needs.meta.outputs.version }}
@@ -592,7 +592,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.create-manifest.result == 'success' && needs.create-release.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read

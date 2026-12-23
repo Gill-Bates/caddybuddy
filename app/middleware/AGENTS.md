@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-15 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # middleware
 
@@ -24,6 +24,7 @@ ASGI middleware for the server-rendered UI: CSRF protection and session-cookie h
 
 ### Common Patterns
 - Session cookies contain Base64-encoded JSON and are integrity-protected and timestamped with `itsdangerous.TimestampSigner`; Base64 is encoding, not the security boundary. Preserve signature and expiry validation when changing the format.
+- `RequestAwareSessionMiddleware` sets `Secure` only when HTTPS-only mode is enabled and the ASGI scheme is HTTPS. It does not interpret raw forwarded headers; Uvicorn resolves those using the trusted-proxy configuration.
 
 ## Dependencies
 

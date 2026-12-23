@@ -2,6 +2,7 @@
 #
 # app/config/limiter.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Per-route sliding-window limits, keyed by the Uvicorn-resolved client address."""
@@ -38,6 +39,8 @@ class SlidingWindow:
         self._window = window
         self._clock = clock
         self._hits: dict[str, deque[float]] = {}
+        self._overflow: deque[float] = deque()
+        self._next_cleanup = 0.0
         self._lock = threading.Lock()
 
     def hit(self, key: str) -> float | None:
@@ -45,12 +48,21 @@ class SlidingWindow:
             now = self._clock()
             stamps = self._hits.get(key)
             if stamps is None:
-                if len(self._hits) >= MAX_KEYS:
+                while self._overflow and self._overflow[0] <= now - self._window:
+                    self._overflow.popleft()
+                if len(self._hits) >= MAX_KEYS and now >= self._next_cleanup:
                     for expired in [k for k, entries in self._hits.items() if not entries or entries[-1] <= now - self._window]:
                         del self._hits[expired]
-                    if len(self._hits) >= MAX_KEYS:
-                        raise RuntimeError("rate limiter capacity exhausted")
-                stamps = self._hits[key] = deque()
+                    self._next_cleanup = min(
+                        (entries[-1] + self._window for entries in self._hits.values()),
+                        default=now,
+                    )
+                if len(self._hits) >= MAX_KEYS:
+                    # Share a bounded overflow budget instead of evicting active limits.
+                    stamps = self._overflow
+                else:
+                    # A freed slot inherits the overflow history, so leaving overflow never resets a limit.
+                    stamps = self._hits[key] = deque(self._overflow)
             while stamps and stamps[0] <= now - self._window:
                 stamps.popleft()
             if len(stamps) >= self._limit:

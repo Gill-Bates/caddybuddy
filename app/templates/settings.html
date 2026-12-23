@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 
 {% set page_title = "Settings" %}
+{% set ssllabs_retention_values = (ssllabs_retention_values | reject('equalto', 0) | list) + ([0] if 0 in ssllabs_retention_values else []) %}
 {% set current_retention_index = ssllabs_retention_values.index(ssllabs_retention_days) if ssllabs_retention_days in
 ssllabs_retention_values else 0 %}
 
@@ -27,6 +28,10 @@ ssllabs_retention_values else 0 %}
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="settingsPasskeyTab" data-bs-toggle="tab" data-bs-target="#settingsPasskeyPanel"
                 type="button" role="tab" aria-controls="settingsPasskeyPanel" aria-selected="false">Passkey</button>
+        </li>
+        <li class="nav-item" role="presentation">
+            <button class="nav-link" id="settingsMailTab" data-bs-toggle="tab" data-bs-target="#settingsMailPanel"
+                type="button" role="tab" aria-controls="settingsMailPanel" aria-selected="false">Email</button>
         </li>
         <li class="nav-item" role="presentation">
             <button class="nav-link" id="settingsSslLabsTab" data-bs-toggle="tab" data-bs-target="#settingsSslLabsPanel"
@@ -328,6 +333,12 @@ ssllabs_retention_values else 0 %}
                             <p>Two-factor authentication setup is waiting for confirmation.</p>
                             <a class="btn btn-primary"
                                 href="{{ request.app.url_path_for('two_factor_setup_page') }}">Continue setup</a>
+                            {% elif mail_state.mail_pin_enabled %}
+                            <p class="mb-3"><span class="badge text-bg-secondary">Locked</span></p>
+                            <p id="two-factor-locked-reason">Turn off email PIN first. Email PIN and the authenticator
+                                app cannot be active on the same account.</p>
+                            <button type="button" class="btn btn-primary" disabled
+                                aria-describedby="two-factor-locked-reason">Set up two-factor authentication</button>
                             {% else %}
                             <p>Require an authenticator-app code after your password when signing in.</p>
                             <form action="{{ request.app.url_path_for('begin_two_factor_setup') }}" method="post"
@@ -343,6 +354,94 @@ ssllabs_retention_values else 0 %}
                                         two-factor authentication</span></button>
                             </form>
                             {% endif %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-12 col-xl-8 col-xxl-6">
+                    <div class="panel-card settings-panel" id="mail-pin-settings">
+                        <div class="panel-card__header">
+                            <h2 class="h5 mb-0">Email PIN</h2>
+                        </div>
+                        <div class="panel-card__body">
+                            {% set mail_pin_card = mail_state.mail_pin_card %}
+                            {% if mail_pin_card == 'enabled' %}
+                            <p class="mb-3"><span class="badge text-bg-success">Enabled</span></p>
+                            <form action="{{ request.app.url_path_for('disable_mail_pin') }}" method="post"
+                                data-loading-submit-form>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <label for="disable-mail-pin-password" class="form-label">Current Password</label>
+                                <input id="disable-mail-pin-password" name="current_password" type="password"
+                                    class="form-control mb-3" autocomplete="current-password" required>
+                                <button type="submit" class="btn btn-outline-danger js-confirm"
+                                    data-loading-submit-button data-loading-label="Disabling..."
+                                    data-confirm-title="Turn off email PIN"
+                                    data-confirm="Turn off email PIN? Sign-in will only need your password."
+                                    data-confirm-accept="Turn off" data-confirm-btn-class="btn-danger"><span
+                                        class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                        data-loading-submit-spinner></span><span data-loading-submit-label>Turn off
+                                        email PIN</span></button>
+                            </form>
+                            {% elif mail_pin_card == 'available' %}
+                            <p>Require a six-digit code from an email after your password when signing in. We send a
+                                code to {{ mail_state.account_email }} to confirm the address.</p>
+                            <form action="{{ request.app.url_path_for('begin_mail_pin_setup') }}" method="post"
+                                data-loading-submit-form>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <label for="enable-mail-pin-password" class="form-label">Current Password</label>
+                                <input id="enable-mail-pin-password" name="current_password" type="password"
+                                    class="form-control mb-3" autocomplete="current-password" required>
+                                <button type="submit" class="btn btn-primary" data-loading-submit-button
+                                    data-loading-label="Sending code..."><span
+                                        class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                        data-loading-submit-spinner></span><span data-loading-submit-label>Set up
+                                        email PIN</span></button>
+                            </form>
+                            {% else %}
+                            <p class="mb-3"><span class="badge text-bg-secondary">Locked</span></p>
+                            <p id="mail-pin-locked-reason">
+                                {% if mail_pin_card == 'totp_active' %}
+                                Turn off the authenticator app first. Email PIN and the authenticator app cannot be
+                                active on the same account.
+                                {% elif mail_pin_card == 'needs_email' %}
+                                Set your account email address first. The code is sent there.
+                                {% else %}
+                                Email PIN as a second factor is not turned on. Turn on "Email PIN after password" on the
+                                Email tab first.
+                                {% endif %}
+                            </p>
+                            <button type="button" class="btn btn-primary" disabled
+                                aria-describedby="mail-pin-locked-reason">Set up email PIN</button>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-12 col-xl-8 col-xxl-6">
+                    <div class="panel-card settings-panel" id="account-email-settings">
+                        <div class="panel-card__header">
+                            <h2 class="h5 mb-0">Account email</h2>
+                        </div>
+                        <div class="panel-card__body">
+                            <p>
+                                {% if mail_state.account_email %}Current address: {{ mail_state.account_email }}.{% else %}No address is set.{% endif %}
+                                Sign-in codes and the test email are sent to this address. Changing it turns off email
+                                PIN for your account until you set it up again.
+                            </p>
+                            <form action="{{ request.app.url_path_for('update_account_email') }}" method="post"
+                                data-loading-submit-form>
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                                <label for="account-email-address" class="form-label">New email address</label>
+                                <input id="account-email-address" name="email" type="email" class="form-control mb-3"
+                                    maxlength="320" inputmode="email" autocapitalize="off" autocomplete="email"
+                                    spellcheck="false" required>
+                                <label for="account-email-password" class="form-label">Current Password</label>
+                                <input id="account-email-password" name="current_password" type="password"
+                                    class="form-control mb-3" autocomplete="current-password" required>
+                                <button type="submit" class="btn btn-primary" data-loading-submit-button
+                                    data-loading-label="Saving..."><span
+                                        class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                        data-loading-submit-spinner></span><span data-loading-submit-label>Save
+                                        email address</span></button>
+                            </form>
                         </div>
                     </div>
                 </div>
@@ -497,6 +596,197 @@ ssllabs_retention_values else 0 %}
                             data-passkey-spinner></span>
                         <span data-passkey-label>Add passkey</span>
                     </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="tab-pane fade" id="settingsMailPanel" role="tabpanel" aria-labelledby="settingsMailTab" tabindex="0">
+    <div class="row g-4">
+        <div class="col-12 col-xl-7">
+            <div class="panel-card settings-panel" id="smtp-settings">
+                <div class="panel-card__header">
+                    <h2 class="h5 mb-0">Email delivery</h2>
+                    {% if mail_state.smtp_tested %}
+                    <span class="badge cb-pill bg-success">Tested</span>
+                    {% else %}
+                    <span class="badge cb-pill text-bg-secondary">Not tested</span>
+                    {% endif %}
+                </div>
+                <div class="panel-card__body">
+                    <p class="text-body-secondary small">
+                        CaddyBuddy sends sign-in codes through this SMTP server. The password is stored encrypted
+                        and is never shown again.
+                    </p>
+                    {% if mail_state.smtp_locked %}
+                    <div class="alert alert-info" role="status" id="smtp-locked-notice">
+                        Delivery settings are locked while an email PIN mode is on. Switch the mode to Off to change
+                        them. The sender name can still be changed.
+                    </div>
+                    {% endif %}
+                    <form action="{{ request.app.url_path_for('save_mail_settings') }}" method="post"
+                        data-loading-submit-form id="smtp-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <div class="row g-3">
+                            {% if mail_state.smtp_locked %}
+                            <input type="hidden" name="smtp_host" value="{{ mail_state.smtp.host }}">
+                            <input type="hidden" name="smtp_port" value="{{ mail_state.smtp.port }}">
+                            <input type="hidden" name="smtp_security" value="{{ mail_state.smtp.security }}">
+                            {% if mail_state.smtp.verify_certificate %}<input type="hidden" name="smtp_verify_certificate" value="on">{% endif %}
+                            <input type="hidden" name="smtp_username" value="{{ mail_state.smtp.username }}">
+                            <input type="hidden" name="smtp_sender_address" value="{{ mail_state.smtp.sender_address }}">
+                            <div class="col-12">
+                                <dl class="row mb-0 small">
+                                    <dt class="col-5 col-sm-4">Server</dt>
+                                    <dd class="col-7 col-sm-8 text-break">{{ mail_state.smtp.host }}:{{ mail_state.smtp.port }}</dd>
+                                    <dt class="col-5 col-sm-4">Security</dt>
+                                    <dd class="col-7 col-sm-8">{% if mail_state.smtp.security == 'ssl' %}SSL/TLS{% else %}STARTTLS{% endif %}</dd>
+                                    <dt class="col-5 col-sm-4">Username</dt>
+                                    <dd class="col-7 col-sm-8 text-break">{{ mail_state.smtp.username or "None" }}</dd>
+                                    <dt class="col-5 col-sm-4">Sender address</dt>
+                                    <dd class="col-7 col-sm-8 text-break">{{ mail_state.smtp.sender_address }}</dd>
+                                </dl>
+                            </div>
+                            {% else %}
+                            <div class="col-12 col-md-8">
+                                <label for="smtp_host" class="form-label">SMTP host</label>
+                                <input type="text" class="form-control" id="smtp_host" name="smtp_host"
+                                    value="{{ mail_state.smtp.host }}" placeholder="smtp.example.com" required
+                                    maxlength="253" inputmode="url" autocapitalize="off" autocomplete="off"
+                                    spellcheck="false">
+                            </div>
+                            <div class="col-12 col-md-4">
+                                <label for="smtp_port" class="form-label">Port</label>
+                                <input type="number" class="form-control" id="smtp_port" name="smtp_port"
+                                    value="{{ mail_state.smtp.port }}" min="1" max="65535" required inputmode="numeric"
+                                    autocomplete="off">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="smtp_security" class="form-label">Connection security</label>
+                                <select class="form-select" id="smtp_security" name="smtp_security">
+                                    <option value="starttls" {% if mail_state.smtp.security == 'starttls' %}selected{% endif %}>STARTTLS (usually port 587)</option>
+                                    <option value="ssl" {% if mail_state.smtp.security == 'ssl' %}selected{% endif %}>SSL/TLS (usually port 465)</option>
+                                </select>
+                            </div>
+                            <div class="col-12 col-md-6 d-flex align-items-end">
+                                <div class="form-check form-switch mb-2">
+                                    <input class="form-check-input" type="checkbox" role="switch"
+                                        id="smtp_verify_certificate" name="smtp_verify_certificate"
+                                        {% if mail_state.smtp.verify_certificate %}checked{% endif %}>
+                                    <label class="form-check-label" for="smtp_verify_certificate">Verify the server certificate</label>
+                                </div>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="smtp_username" class="form-label">Username</label>
+                                <input type="text" class="form-control" id="smtp_username" name="smtp_username"
+                                    value="{{ mail_state.smtp.username }}" maxlength="255" autocapitalize="off"
+                                    autocomplete="off" spellcheck="false" aria-describedby="smtp-credentials-help">
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="smtp_password" class="form-label">Password</label>
+                                <input type="password" class="form-control" id="smtp_password" name="smtp_password"
+                                    maxlength="255" autocomplete="new-password"
+                                    {% if mail_state.smtp.password_set %}placeholder="Saved"{% endif %}
+                                    aria-describedby="smtp-credentials-help">
+                            </div>
+                            <div class="col-12">
+                                <div class="form-text" id="smtp-credentials-help">Leave both empty for a server without
+                                    login. Leave the password empty to keep the saved one.</div>
+                            </div>
+                            <div class="col-12 col-md-6">
+                                <label for="smtp_sender_address" class="form-label">Sender address</label>
+                                <input type="email" class="form-control" id="smtp_sender_address"
+                                    name="smtp_sender_address" value="{{ mail_state.smtp.sender_address }}"
+                                    placeholder="caddybuddy@example.com" required maxlength="255" inputmode="email"
+                                    autocapitalize="off" autocomplete="off" spellcheck="false">
+                            </div>
+                            {% endif %}
+                            <div class="col-12{% if not mail_state.smtp_locked %} col-md-6{% endif %}">
+                                <label for="smtp_sender_name" class="form-label">Sender name</label>
+                                <input type="text" class="form-control" id="smtp_sender_name" name="smtp_sender_name"
+                                    value="{{ mail_state.smtp.sender_name }}" maxlength="100" autocomplete="off">
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <button type="submit" class="btn btn-primary" data-loading-submit-button
+                                data-loading-label="Saving..."><span
+                                    class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                    data-loading-submit-spinner></span><span data-loading-submit-label>Save</span></button>
+                        </div>
+                    </form>
+                    <hr>
+                    <form action="{{ request.app.url_path_for('send_test_email') }}" method="post"
+                        data-loading-submit-form id="smtp-test-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button type="submit" class="btn btn-outline-primary" data-loading-submit-button
+                            data-loading-label="Sending..." aria-describedby="smtp-test-help"
+                            {% if not mail_state.account_email %}disabled{% endif %}><span
+                                class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                data-loading-submit-spinner></span><span data-loading-submit-label>Send test email</span></button>
+                        <div class="form-text" id="smtp-test-help">
+                            {% if mail_state.account_email %}
+                            Sends a test message with the saved settings to {{ mail_state.account_email }}. A
+                            successful test unlocks the email PIN modes.
+                            {% else %}
+                            Set your account email address on the Security tab to send a test message.
+                            {% endif %}
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <div class="col-12 col-xl-5">
+            <div class="panel-card settings-panel" id="mail-pin-mode-settings">
+                <div class="panel-card__header">
+                    <h2 class="h5 mb-0">Email PIN</h2>
+                </div>
+                <div class="panel-card__body">
+                    <form action="{{ request.app.url_path_for('update_mail_pin_mode') }}" method="post"
+                        data-loading-submit-form id="mail-pin-mode-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <fieldset>
+                            <legend class="form-label">Sign-in with an email code</legend>
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-off"
+                                    value="off" aria-describedby="mail-mode-off-help"
+                                    {% if mail_state.mode == 'off' %}checked{% endif %}>
+                                <label class="form-check-label" for="mail-mode-off">Off</label>
+                                <div class="form-text" id="mail-mode-off-help">Sign-in uses the password only, plus the
+                                    authenticator app for accounts that turned it on.</div>
+                            </div>
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-second-factor"
+                                    value="second_factor" aria-describedby="mail-mode-second-factor-help"
+                                    {% if mail_state.mode == 'second_factor' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
+                                <label class="form-check-label" for="mail-mode-second-factor">Email PIN after password</label>
+                                <div class="form-text" id="mail-mode-second-factor-help">Accounts that turn it on enter
+                                    a six-digit code from an email after the password. It is optional for each account.
+                                    Leaving this mode removes the email PIN from every account.</div>
+                            </div>
+                            <div class="form-check mb-3">
+                                <input class="form-check-input" type="radio" name="mode" id="mail-mode-login"
+                                    value="login" aria-describedby="mail-mode-login-help"
+                                    {% if mail_state.mode == 'login' %}checked{% elif not mail_state.smtp_tested %}disabled{% endif %}>
+                                <label class="form-check-label" for="mail-mode-login">Email PIN sign-in</label>
+                                <div class="form-text" id="mail-mode-login-help">The sign-in page offers a code by email
+                                    instead of the password. Password sign-in stays available.</div>
+                            </div>
+                        </fieldset>
+                        <p class="form-text" id="mail-pin-totp-note">Accounts that use two-factor with an authenticator
+                            app keep it. Email PIN and the authenticator app cannot be active on the same account.</p>
+                        {% if not mail_state.smtp_tested and mail_state.mode == 'off' %}
+                        <p class="form-text" id="mail-mode-untested-hint">Send a successful test email first to unlock
+                            the email PIN modes.</p>
+                        {% endif %}
+                        <button type="submit" class="btn btn-primary{% if mail_state.mode == 'second_factor' %} js-confirm{% endif %}"
+                            data-loading-submit-button data-loading-label="Saving..."
+                            {% if mail_state.mode == 'second_factor' %}data-confirm-title="Change email PIN mode"
+                            data-confirm="Choosing any mode other than Email PIN after password removes the email PIN from every account."
+                            data-confirm-accept="Change mode" data-confirm-btn-class="btn-primary"{% endif %}><span
+                                class="spinner-border spinner-border-sm me-2 d-none" role="status"
+                                data-loading-submit-spinner></span><span data-loading-submit-label>Save mode</span></button>
+                    </form>
                 </div>
             </div>
         </div>

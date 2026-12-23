@@ -2,6 +2,7 @@
 #
 # app/routers/ui/caddyfile.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -10,11 +11,10 @@ import logging
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
 from app.services.caddy import caddy_service
 from app.services.caddyfile_manager import (
@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _effective_caddyfile_baseline(session: AsyncSession) -> str:
+async def _effective_caddyfile_baseline(session: DbSession) -> str:
     baseline = await get_baseline_caddyfile(session)
     if baseline.strip():
         return baseline
@@ -52,7 +52,7 @@ async def _effective_caddyfile_baseline(session: AsyncSession) -> str:
 @router.get("/caddyfile", response_class=HTMLResponse)
 async def caddyfile_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> HTMLResponse:
     current_user = await require_user(request, session)
     if current_user is None:
@@ -79,7 +79,7 @@ async def caddyfile_page(
 @router.post("/caddyfile", dependencies=[Depends(rate_limit('10/minute'))])
 async def save_caddyfile(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_admin(request, session)
     if current_user is None:
@@ -95,7 +95,6 @@ async def save_caddyfile(
         return redirect_to("/caddyfile")
 
     await set_baseline_caddyfile(session, baseline_caddyfile)
-    await session.flush()
 
     try:
         success, deploy_message = await validate_and_deploy_full_caddyfile(session)
@@ -119,7 +118,7 @@ async def save_caddyfile(
 @router.post("/caddyfile/validate", dependencies=[Depends(rate_limit('20/minute'))])
 async def validate_caddyfile_only(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     current_user = await require_user(request, session)
     if current_user is None:
@@ -156,7 +155,7 @@ async def validate_caddyfile_only(
 @router.post("/caddyfile/onboard", dependencies=[Depends(rate_limit('5/minute'))])
 async def run_onboarding(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Execute Caddy onboarding to initialize managed Caddyfile block."""
     current_user = await require_admin(request, session)

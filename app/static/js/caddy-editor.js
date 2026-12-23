@@ -1,6 +1,7 @@
 //
 // app/static/js/caddy-editor.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { autocompletion, completionKeymap } from "@codemirror/autocomplete";

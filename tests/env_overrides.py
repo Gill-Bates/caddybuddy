@@ -2,6 +2,7 @@
 #
 # tests/env_overrides.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -13,8 +14,7 @@ from types import MappingProxyType
 from app.config.settings import get_settings
 
 TEST_ENV: Mapping[str, str] = MappingProxyType({
-    "CB_SECRET_KEY": "unit-test-secret-key-for-testing",
-    "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
+    "SECRET_KEY": "unit-test-secret-key-for-testing",
 })
 
 
@@ -47,3 +47,5 @@ def clear_auth_key_caches() -> None:
     auth_module._password_pepper_bytes.cache_clear()
     auth_module._otp_fernet.cache_clear()
     auth_module._recovery_code_key.cache_clear()
+    auth_module._mail_pin_key.cache_clear()
+    auth_module._stored_secret_fernet.cache_clear()

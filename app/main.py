@@ -2,6 +2,7 @@
 #
 # app/main.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -15,7 +16,7 @@ from urllib.parse import unquote, urlsplit
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from gillbates_shutdown_handler import chain_signal_handlers
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.config.limiter import (
@@ -23,8 +24,14 @@ from app.config.limiter import (
     limiter,
     update_rate_limit_enabled,
 )
+from app.config.logging import setup_logging
 from app.config.settings import Settings, get_settings
-from app.database.session import dispose_engine, get_session_factory, init_database
+from app.database.session import (
+    SessionFactory,
+    dispose_database,
+    get_session_factory,
+    init_database,
+)
 from app.dependencies.web import push_flash, render_template, safe_redirect_path
 from app.middleware.csrf import CSRFMiddleware, SecurityHeadersMiddleware
 from app.middleware.session import RequestAwareSessionMiddleware
@@ -95,7 +102,7 @@ def _startup_reconcile_is_retryable(error_code: str | None) -> bool:
     return error_code in _STARTUP_RECONCILE_RETRYABLE_ERROR_CODES
 
 
-async def _refresh_caddy_status(application: FastAPI, session_factory: async_sessionmaker[AsyncSession]) -> None:
+async def _refresh_caddy_status(application: FastAPI, session_factory: SessionFactory) -> None:
     async with session_factory() as session:
         application.state.caddy_status = await get_caddy_runtime_status(session)
 
@@ -143,7 +150,7 @@ async def _passkey_login_available() -> bool:
 
 async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceededError):
     """Return JSON for API routes and flash+redirect for browser UI routes."""
-    if request.url.path in {"/login", "/login/otp"}:
+    if request.url.path in {"/login", "/login/otp", "/login/pin", "/login/pin/request", "/login/pin/resend"}:
         log_authentication_failure(
             request,
             username=None,
@@ -208,7 +215,7 @@ async def _handle_rate_limit_exceeded(request: Request, exc: RateLimitExceededEr
 
 async def _run_caddy_startup_reconcile(
     application: FastAPI,
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: SessionFactory,
     settings: Settings,
 ) -> None:
     """Reconcile Caddy's running config with the stored configuration on startup.
@@ -298,7 +305,7 @@ async def _run_caddy_startup_reconcile(
 
 async def _reconcile_caddy_on_startup(
     application: FastAPI,
-    session_factory: async_sessionmaker[AsyncSession],
+    session_factory: SessionFactory,
     settings: Settings,
 ) -> None:
     """Run startup reconciliation and isolate unexpected failures from shutdown."""
@@ -321,6 +328,10 @@ async def lifespan(application: FastAPI):
 
     session_factory = get_session_factory()
     reconcile_task: asyncio.Task[None] | None = None
+    # Installed after uvicorn hooks its signals; the chain keeps uvicorn's graceful shutdown.
+    restore_signal_handlers = chain_signal_handlers(
+        lambda _signum: event_bus.request_shutdown(), force_exit_on_second_signal=False
+    )
 
     try:
         async with session_factory() as session:
@@ -343,6 +354,7 @@ async def lifespan(application: FastAPI):
         await ssllabs_service.startup(settings)
         yield
     finally:
+        restore_signal_handlers()
         if reconcile_task is not None:
             reconcile_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -350,12 +362,14 @@ async def lifespan(application: FastAPI):
             application.state.caddy_reconcile_task = None
         await ssllabs_service.shutdown()
         await event_bus.shutdown()
-        await dispose_engine()
+        await dispose_database()
 
 
 def create_app() -> FastAPI:
     """Construct and configure the FastAPI application."""
     settings = get_settings()
+    # Uvicorn started without a log config leaves a reload worker with unconfigured logging.
+    setup_logging(settings.log_level)
     static_dir: Path = settings.base_dir / "app" / "static"
     if not static_dir.is_dir():
         raise RuntimeError(f"Static directory does not exist: {static_dir}")

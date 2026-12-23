@@ -2,6 +2,7 @@
 #
 # tests/test_release_publish.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Index verification, version-tag replacement and latest rules of tools/release_publish.py."""
@@ -187,72 +188,6 @@ def test_assemble_needs_every_digest(tmp_path, registry):
     )  # fmt: skip
     with pytest.raises(rp.ToolError, match="no valid image digest"):
         rp.run_assemble(args)
-
-
-def resolve_argv(platforms="linux/amd64 linux/arm64"):
-    return [
-        "resolve",
-        "--image",
-        "giiibates/caddybuddy",
-        "--version",
-        "1.6.1",
-        "--platforms",
-        platforms,
-    ]
-
-
-def test_resolve_prints_index_and_child_digests(monkeypatch, capsys):
-    index = {
-        "manifests": [
-            {"digest": A, "platform": {"os": "linux", "architecture": "amd64"}},
-            {"digest": B, "platform": {"os": "linux", "architecture": "arm64"}},
-            {
-                "digest": "sha256:" + "c" * 64,
-                "platform": {"os": "unknown", "architecture": "unknown"},
-            },
-        ]
-    }
-    fake = FakeRegistry({"giiibates/caddybuddy:1.6.1": B}, index)
-    monkeypatch.setattr(rp, "docker", fake.docker)
-    # The fake answers every --raw inspect with its index, so the read by digest needs no entry.
-    assert rp.main(resolve_argv()) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[0] == "version=1.6.1"
-    assert out[1] == f"index_digest={B}"
-    matrix = json.loads(out[2].removeprefix("matrix="))
-    assert matrix == {
-        "include": [
-            {"arch": "amd64", "digest": A},
-            {"arch": "arm64", "digest": B},
-        ]
-    }
-
-
-def test_resolve_fails_on_platform_difference(monkeypatch, capsys):
-    fake = FakeRegistry({"giiibates/caddybuddy:1.6.1": B})
-    monkeypatch.setattr(rp, "docker", fake.docker)
-    assert rp.main(resolve_argv("linux/amd64 linux/arm64 linux/arm/v7")) == 1
-    assert rp.main(resolve_argv("")) == 1
-    assert capsys.readouterr().out == ""
-
-
-def test_resolve_fails_when_the_version_is_not_published(monkeypatch, capsys):
-    fake = FakeRegistry({})
-    monkeypatch.setattr(rp, "docker", fake.docker)
-    assert rp.main(resolve_argv()) == 1
-    assert capsys.readouterr().out == ""
-
-
-def test_resolve_rejects_a_child_without_digest(monkeypatch):
-    index = {
-        "manifests": [
-            {"platform": {"os": "linux", "architecture": "amd64"}},
-            {"platform": {"os": "linux", "architecture": "arm64"}},
-        ]
-    }
-    fake = FakeRegistry({"giiibates/caddybuddy:1.6.1": B}, index)
-    monkeypatch.setattr(rp, "docker", fake.docker)
-    assert rp.main(resolve_argv()) == 1
 
 
 def push_fake(monkeypatch, local_id, output):

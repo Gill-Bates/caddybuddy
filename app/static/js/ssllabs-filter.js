@@ -1,6 +1,7 @@
 //
 // app/static/js/ssllabs-filter.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (() => {
@@ -40,7 +41,8 @@
 
         const searchInput = root.querySelector("[data-ssllabs-search]");
         const gradeSelect = root.querySelector("[data-ssllabs-grade-filter]");
-        const clearFiltersButton = root.querySelector("[data-ssllabs-clear-filters]");
+        const clearFilterButtons = Array.from(root.querySelectorAll("[data-ssllabs-clear-filters]"))
+            .filter((button) => button instanceof HTMLButtonElement);
         const visibleCount = root.querySelector("[data-ssllabs-visible-count]");
         const visibleLabel = root.querySelector("[data-ssllabs-visible-label]");
         const emptyState = root.querySelector("[data-ssllabs-empty]");
@@ -172,8 +174,8 @@
                 emptyState.hidden = visibleCards !== 0 || cards.length === 0;
             }
 
-            if (clearFiltersButton instanceof HTMLButtonElement) {
-                clearFiltersButton.disabled = query === "" && selectedGrade === "" && activePreset === "all";
+            for (const button of clearFilterButtons) {
+                button.disabled = query === "" && selectedGrade === "" && activePreset === "all";
             }
 
             for (const count of presetCounts) {
@@ -217,8 +219,8 @@
             button.addEventListener("click", handleQuickFilter);
         }
 
-        if (clearFiltersButton instanceof HTMLButtonElement) {
-            clearFiltersButton.addEventListener("click", handleClearFilters);
+        for (const button of clearFilterButtons) {
+            button.addEventListener("click", handleClearFilters);
         }
 
         root.dataset.ssllabsFilterInitialized = "true";
@@ -232,8 +234,8 @@
             for (const button of quickFilterButtons) {
                 button.removeEventListener("click", handleQuickFilter);
             }
-            if (clearFiltersButton instanceof HTMLButtonElement) {
-                clearFiltersButton.removeEventListener("click", handleClearFilters);
+            for (const button of clearFilterButtons) {
+                button.removeEventListener("click", handleClearFilters);
             }
             delete root.dataset.ssllabsFilterInitialized;
             root.ssllabsFilterCleanup = null;

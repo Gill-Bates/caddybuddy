@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% set page_title = "Set up email PIN" %}
+{% block content %}
+<section class="app-page app-page--narrow">
+    <div class="panel-card settings-panel">
+        <div class="panel-card__header"><h1 class="h4 mb-0">Set up email PIN</h1></div>
+        <div class="panel-card__body">
+            {% if mail_pin_error_message %}<div class="alert alert-danger" role="alert" id="mail-pin-code-error">{{ mail_pin_error_message }}</div>{% endif %}
+            <p>We sent a six-digit code to {{ mail_pin_masked_email }}. Enter it to turn on email PIN for your account.</p>
+            <form action="{{ request.app.url_path_for('confirm_mail_pin_setup') }}" method="post" data-loading-submit-form>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <label class="form-label" for="mail-pin-code">Email code</label>
+                <input id="mail-pin-code" name="code" class="form-control font-monospace" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]*" autocapitalize="off" autocorrect="off" spellcheck="false"{% if mail_pin_error_message %} aria-invalid="true" aria-describedby="mail-pin-code-error"{% endif %} maxlength="6" required autofocus>
+                <div class="form-text mb-3">The code is valid for 10 minutes and works once.</div>
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-primary" data-loading-submit-button data-loading-label="Activating..."><span class="spinner-border spinner-border-sm me-2 d-none" role="status" data-loading-submit-spinner></span><span data-loading-submit-label>Turn on email PIN</span></button>
+                    <a class="btn btn-outline-secondary" href="{{ request.app.url_path_for('settings_page') }}#settingsSecurityPanel">Cancel</a>
+                </div>
+            </form>
+        </div>
+    </div>
+</section>
+{% endblock %}

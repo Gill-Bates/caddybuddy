@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/result-serializer.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { SENSITIVE_TEXT_RE, URL_IN_TEXT_RE } from './constants.mjs';
@@ -127,6 +128,10 @@ export function serializeResultForOutput(result, { summaryPath, visualRegression
         ssllabsRetentionLayoutPass: metrics.ssllabsRetentionLayout?.present
             ? (metrics.ssllabsRetentionLayout.passesAlignment ? 1 : 0)
             : null,
+        ssllabsRetentionUnlimitedGlyphPass: metrics.ssllabsRetentionLayout?.present
+            ? (metrics.ssllabsRetentionLayout.passesUnlimitedGlyph === false ? 0 : 1)
+            : null,
+        ssllabsRetentionTickCentreDelta: metrics.ssllabsRetentionLayout?.tickCentreDelta ?? null,
         dashboardHeroMetricInsetVariance: metrics.dashboardHeroMetricInsets?.variance ?? null,
         dashboardHeroMetricInsetLeft: metrics.dashboardHeroMetricInsets?.leftInset ?? null,
         dashboardHeroMetricInsetRight: metrics.dashboardHeroMetricInsets?.rightInset ?? null,

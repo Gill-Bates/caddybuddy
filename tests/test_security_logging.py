@@ -2,6 +2,7 @@
 #
 # tests/test_security_logging.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -88,6 +89,33 @@ class SecurityLoggingTests(unittest.TestCase):
 
         self.assertIn("client_ip=203.0.113.8 ", message)
         self.assertNotIn("198.51.100.99", message)
+
+    def test_invalid_mail_pin_is_a_stable_reason_without_any_code(self) -> None:
+        request = Request(
+            {
+                "type": "http",
+                "http_version": "1.1",
+                "method": "POST",
+                "path": "/login/pin",
+                "raw_path": b"/login/pin",
+                "query_string": b"",
+                "headers": [],
+                "scheme": "https",
+                "server": ("testserver", 443),
+                "client": ("198.51.100.4", 1234),
+                "root_path": "",
+                "app": FastAPI(),
+            }
+        )
+        with self.assertLogs("caddybuddy.security", level="WARNING") as captured:
+            log_authentication_failure(
+                request, username="admin", reason="invalid_mail_pin", status_code=403
+            )
+        self.assertEqual(
+            captured.records[0].getMessage(),
+            'SECURITY authentication_failed client_ip=198.51.100.4 username="admin" '
+            "reason=invalid_mail_pin status_code=403",
+        )
 
     def test_malformed_client_and_username_cannot_inject_log_lines(self) -> None:
         request = Request(

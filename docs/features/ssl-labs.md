@@ -4,13 +4,13 @@ CaddyBuddy integrates with the Qualys SSL Labs API for public HTTPS endpoints.
 
 ## Configure registration
 
-Open **Settings**, enter the email address used for SSL Labs API requests, and register it. CaddyBuddy stores the address and displays a masked version after saving.
+Open **Settings → SSL Labs**, enter the email address used for SSL Labs API requests, and select **Register with SSL Labs**. CaddyBuddy stores the address and displays a masked version after saving.
 
 Leaving the email empty disables SSL Labs integration.
 
 ## Run assessments
 
-The SSL Labs page lists public domains from enabled sites. You can:
+The SSL Labs page lists the domains of all sites served over HTTPS, including disabled sites. Search by site or domain, select a rating, or use the **All**, **Issues**, and **Not scanned** quick filters. **Clear** resets the filters. For each domain you can:
 
 - start a fresh assessment;
 - inspect the latest grade and endpoint details;
@@ -21,7 +21,7 @@ Only concrete public hostnames are accepted. Local names, private addresses, URL
 
 ## Rank history
 
-Assessment grades are sampled for the dashboard history. Rank-history retention is set in **Settings** using a slider with steps at 7, 14, 30, 90, 180, and 365 days, plus an unlimited option that disables pruning. Unlimited is the factory default; older samples are kept until an operator opts into a finite retention window.
+Assessment grades are sampled for the dashboard history. Set retention under **Settings → SSL Labs**. Slider steps are 7, 14, 30, 90 and 180 days, 1 year, then **Unlimited** at the right end. Unlimited is the factory default and disables pruning; older samples remain until you choose a finite window.
 
 ## External-service considerations
 

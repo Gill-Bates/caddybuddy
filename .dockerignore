@@ -9,12 +9,12 @@
 .trivyignore
 
 # --- Agent tooling and instructions ---
-.agents/
+**/.agents/
 .claude/
 **/.claude/
 .codex/
 **/.codex/
-.kiro/
+**/.kiro/
 .omc/
 **/.omc/
 .omx/
@@ -61,13 +61,14 @@ docker/*
 
 # --- Runtime data and logs ---
 Caddyfile
-data/
+**/data/
 **/*.db
 **/*.db-*
 **/*.sqlite
 **/*.sqlite-*
 **/*.log
 **/*.tmp
+**/*.backup
 
 # --- Python, virtual environments, caches and coverage ---
 **/__pycache__/
@@ -81,7 +82,7 @@ env/
 ENV/
 build/
 **/*.egg-info/
-.cache/
+**/.cache/
 .coverage
 .coverage.*
 coverage.xml

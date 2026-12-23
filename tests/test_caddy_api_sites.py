@@ -2,6 +2,7 @@
 #
 # tests/test_caddy_api_sites.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
     {
-        "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
+        "SECRET_KEY": "unit-test-secret-key-for-testing",
     }
 )
 

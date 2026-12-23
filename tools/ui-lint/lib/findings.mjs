@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/findings.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import {
@@ -404,6 +405,12 @@ export function summarizeFindings(result) {
         pushWarning(
             `ssllabsRetentionLayout=${metrics.ssllabsRetentionLayout.widthDelta}/${metrics.ssllabsRetentionLayout.leftDelta}/${metrics.ssllabsRetentionLayout.rightDelta}/${metrics.ssllabsRetentionLayout.spacingVariance}/${metrics.ssllabsRetentionLayout.widthTolerance}/${metrics.ssllabsRetentionLayout.edgeTolerance}/${metrics.ssllabsRetentionLayout.spacingTolerance}`
         );
+    }
+    if (metrics.ssllabsRetentionLayout?.present && metrics.ssllabsRetentionLayout.passesUnlimitedGlyph === false) {
+        pushWarning('ssllabsRetentionUnlimitedGlyph=1');
+    }
+    if (metrics.ssllabsRetentionLayout?.present && metrics.ssllabsRetentionLayout.passesTickCentring === false) {
+        pushWarning(`ssllabsRetentionTickCentring=${metrics.ssllabsRetentionLayout.tickCentreDelta}`);
     }
     if (metrics.ssllabsHistoryLoadingShell?.present && metrics.ssllabsHistoryLoadingShell.passesShell === false) {
         pushWarning(

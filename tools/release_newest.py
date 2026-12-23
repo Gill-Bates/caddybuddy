@@ -2,13 +2,13 @@
 #
 # tools/release_newest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Compare a release version with the Docker Hub tags and clean up build tags.
 
-`check` prints key=value lines for GITHUB_OUTPUT, `latest` prints the highest stable
-release tag, `delete` removes per-architecture fragment and candidate tags, and
-`prune` deletes every release older than VERSION once VERSION and latest are one image.
+`check` prints key=value lines for GITHUB_OUTPUT, `delete` removes per-architecture fragment and
+candidate tags, and `prune` deletes every release older than VERSION once VERSION and latest are one image.
 """
 
 from __future__ import annotations
@@ -121,14 +121,6 @@ def compare_with_published(version: str, tags: list[str]) -> dict[str, str]:
         "latest_published": greatest,
         "published_versions": str(len(others)),
     }
-
-
-def newest_stable(tags: list[str]) -> str:
-    """Return the highest stable release tag; no stable tag at all is an error."""
-    stable = {t: k for t in tags if (k := parse_version(t)) is not None and k[3] == 1}
-    if not stable:
-        raise ToolError("No stable release tag is published")
-    return max(stable, key=stable.__getitem__)
 
 
 def request(
@@ -366,12 +358,6 @@ def run_check(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_latest(args: argparse.Namespace) -> int:
-    tags = list_tags(args.repo)
-    emit({"version": newest_stable(tags), "published_tags": str(len(tags))})
-    return 0
-
-
 def run_prune(args: argparse.Namespace) -> int:
     deleted, kept = prune_releases(args.version, args.repo)
     emit({"deleted": ",".join(deleted), "kept": str(len(kept))})
@@ -423,8 +409,6 @@ def build_parser() -> argparse.ArgumentParser:
             "--version", required=True, help="Release version, e.g. 1.6.2-rc.1"
         )
         cmd.add_argument("--repo", default=DEFAULT_REPO, help="Docker Hub repository")
-    latest = sub.add_parser("latest", help="Print the highest stable release tag.")
-    latest.add_argument("--repo", default=DEFAULT_REPO, help="Docker Hub repository")
     delete = sub.choices["delete"]
     delete.add_argument(
         "--arches", default=DEFAULT_ARCHES, help="Comma-separated architectures"
@@ -455,7 +439,6 @@ def main(argv: list[str] | None = None) -> int:
             raise ToolError(f"'{args.repo}' is not a Docker Hub repository name")
         handlers = {
             "check": run_check,
-            "latest": run_latest,
             "delete": run_delete,
             "prune": run_prune,
         }

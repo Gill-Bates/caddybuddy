@@ -12,9 +12,19 @@ The password must include:
 - a digit;
 - a special character.
 
+Password managers and pasting are supported.
+
 ## Onboarding modes
 
-The wizard supports Caddy running on the same host, in Docker, or being prepared for later installation. Available actions depend on whether CaddyBuddy can reach the Admin API and read or write the configured Caddyfile.
+The wizard has four steps: **Caddy runtime**, **Configuration**, **Access check**, and **Summary**.
+
+In the first step, choose where Caddy runs:
+
+- **Caddy runs on this host**: you then choose to import the existing active configuration or to start from an empty Caddy;
+- **Caddy runs in a Docker container**;
+- **Caddy is not installed yet**: CaddyBuddy stores the settings and finishes once Caddy is reachable.
+
+The access check needs the Caddy Admin API URL, an ACME/TLS email address, and the Caddyfile path. Run it again after changing any of them. Available actions depend on whether CaddyBuddy can reach the Admin API and read or write the configured Caddyfile.
 
 ### Existing configuration
 
@@ -30,13 +40,15 @@ The default baseline includes:
 
 ### Admin API repair
 
-For supported host deployments, the wizard can add the Admin API directive to the Caddyfile and restart Caddy after explicit confirmation.
+For host deployments with a loopback Admin API URL, the wizard can add the Admin API directive to the Caddyfile and restart Caddy after you confirm. It creates a backup first. The option appears only when the Caddyfile is writable and a [runtime control mode](../configuration/caddy-runtime.md#runtime-control-modes) is configured.
 
 !!! danger "Configuration ownership"
     The final wizard step confirms that CaddyBuddy becomes the exclusive manager of the active Caddy configuration. Keep other automation from writing to the same Caddyfile.
 
 ## After onboarding
 
-Use **Settings** to configure the Caddy Admin URL, mounted Caddyfile path, rate limiting, SSL Labs registration, and rank-history retention.
+Use **Settings** to configure the Caddy Admin URL, mounted Caddyfile path, rate limiting, SSL Labs registration and rank-history retention. Configure optional [passkeys, TOTP or email codes](../operations/security.md) after the administrator account is working.
+
+To run the wizard again, use **Restart onboarding wizard** under **Settings → General**.
 
 Then create the first site under **Sites** or review the generated configuration under **Caddyfile**.

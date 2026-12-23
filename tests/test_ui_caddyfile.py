@@ -2,10 +2,12 @@
 #
 # tests/test_ui_caddyfile.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
 
+import json
 import re
 import unittest
 from pathlib import Path
@@ -113,6 +115,25 @@ class UICaddyfileTests(unittest.TestCase):
         self.assertIn('textarea.removeEventListener("input", handleTextareaInput)', source)
         bundle = (root / "app/static/vendor/codemirror/caddybuddy-codemirror.js").read_text(encoding="utf-8")
         self.assertRegex(bundle, r'addEventListener\("input",\w+\)')
+
+    def test_code_editor_bundle_ships_third_party_notices(self) -> None:
+        # The bundle is built with --legal-comments=none, so the notices file carries the licences.
+        root = Path(__file__).resolve().parents[1]
+        lock = json.loads(
+            (root / "tools/codemirror/package-lock.json").read_text(encoding="utf-8")
+        )
+        notices = (root / "app/static/vendor/codemirror/LICENSE").read_text(
+            encoding="utf-8"
+        )
+        locked = [
+            f"{path.removeprefix('node_modules/')} {meta['version']}"
+            for path, meta in lock["packages"].items()
+            if path and not meta.get("dev") and "esbuild" not in path
+        ]
+        self.assertTrue(locked)
+        for heading in locked:
+            self.assertIn(f"\n{heading}\n", notices)
+        self.assertEqual(notices.count("Permission is hereby granted"), len(locked))
 
     def test_code_editors_use_16px_text_on_touch_devices(self) -> None:
         # iOS Safari zooms into a focused field below 16px; CodeMirror's own theme sets 0.9rem.

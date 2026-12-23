@@ -2,6 +2,7 @@
 #
 # tests/test_main.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -91,6 +92,14 @@ class MainModuleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 429)
         self.assertEqual(response.headers["retry-after"], "7")
 
+    async def test_handle_rate_limit_exceeded_logs_every_mail_pin_route(self) -> None:
+        for path in ("/login/pin", "/login/pin/request", "/login/pin/resend"):
+            with self.subTest(path=path), patch.object(main_module, "log_authentication_failure") as log_failure:
+                request = _request(path, referer="http://testserver/login/pin")
+                request.scope["session"] = {}
+                response = await main_module._handle_rate_limit_exceeded(request, SimpleNamespace())
+                log_failure.assert_called_once_with(request, username=None, reason="rate_limited", status_code=429)
+                self.assertEqual((response.status_code, response.headers["location"]), (303, "/login/pin"))
     async def test_handle_rate_limit_exceeded_degrades_gracefully_without_session(self) -> None:
         request = _request("/login")
 
@@ -437,7 +446,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
             session_one, session_two, session_three, session_four
         )
 
-        dispose_engine = AsyncMock()
+        dispose_database = AsyncMock()
 
         onboarding_status = SimpleNamespace(
             onboarding_required=True,
@@ -457,7 +466,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(main_module, "get_settings", return_value=settings),
             patch.object(main_module, "init_database", new=AsyncMock()),
-            patch.object(main_module, "dispose_engine", new=dispose_engine),
+            patch.object(main_module, "dispose_database", new=dispose_database),
             patch.object(main_module, "get_session_factory", return_value=session_factory),
             patch.object(main_module, "get_rate_limit_enabled", new=AsyncMock(return_value=True)),
             patch.object(main_module, "update_rate_limit_enabled"),
@@ -470,9 +479,16 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
             patch.object(main_module.ssllabs_service, "startup", new=AsyncMock()),
             patch.object(main_module.ssllabs_service, "shutdown", new=AsyncMock()),
             patch.object(main_module.event_bus, "shutdown", new=AsyncMock()),
+            patch.object(main_module, "chain_signal_handlers") as chain_signals,
+            patch.object(main_module.event_bus, "request_shutdown") as request_shutdown,
         ):
             application = FastAPI()
             async with main_module.lifespan(application):
+                chain_signals.assert_called_once()
+                chain_signals.call_args.args[0](15)
+                request_shutdown.assert_called_once_with()
+                self.assertFalse(chain_signals.call_args.kwargs["force_exit_on_second_signal"])
+                chain_signals.return_value.assert_not_called()
                 # Reconciliation runs as a background task; await it so the
                 # onboarding path completes before assertions.
                 self.assertEqual(application.state.caddy_reconcile_task.get_name(), "caddy-startup-reconcile")
@@ -491,7 +507,7 @@ class LifespanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(onboard.await_args_list[0].args[0], session_three)
         session_three.commit.assert_awaited_once()
         session_three.rollback.assert_not_awaited()
-        dispose_engine.assert_awaited_once()
+        dispose_database.assert_awaited_once()
 
     async def test_run_caddy_startup_reconcile_commits_successful_sync(self) -> None:
         settings = SimpleNamespace(

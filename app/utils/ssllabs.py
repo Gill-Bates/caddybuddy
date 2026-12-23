@@ -2,6 +2,7 @@
 #
 # app/utils/ssllabs.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -229,8 +230,8 @@ def ssllabs_scan_event_action(status: SslLabsScanStatus | str | None) -> str:
 
 def status_badge_class(status: SslLabsScanStatus | str | None, grade: str | None = None) -> str:
     """Return status pill class for scan status (used for overall status display)."""
-    normalized_status = (status or "").lower()
-    normalized_grade = (grade or "").upper()
+    normalized_status = (status or "").strip().lower()
+    normalized_grade = (grade or "").strip().upper()
     if is_ssllabs_scan_failed(normalized_status):
         return "status-pill--offline"
     if is_ssllabs_scan_active(normalized_status):
@@ -244,8 +245,12 @@ def status_badge_class(status: SslLabsScanStatus | str | None, grade: str | None
     return "status-pill--unknown"
 
 
+def _str_or_empty(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
 def extract_endpoint_details(result_json: dict | None) -> list[dict]:
-    """Extract endpoint details (IP, grade, protocol) from SSL Labs result JSON."""
+    """Extract per-endpoint IP, IP version, grade, status message and badge class from SSL Labs result JSON."""
     if not result_json or not isinstance(result_json, dict):
         return []
 
@@ -257,9 +262,9 @@ def extract_endpoint_details(result_json: dict | None) -> list[dict]:
     for ep in endpoints:
         if not isinstance(ep, dict):
             continue
-        ip = ep.get("ipAddress", "")
-        grade = ep.get("grade") or ep.get("gradeTrustIgnored") or ""
-        status_msg = ep.get("statusMessage", "")
+        ip = _str_or_empty(ep.get("ipAddress"))
+        grade = _str_or_empty(ep.get("grade")) or _str_or_empty(ep.get("gradeTrustIgnored"))
+        status_msg = _str_or_empty(ep.get("statusMessage"))
 
         ip_version = "IPv6" if ":" in ip else "IPv4"
 

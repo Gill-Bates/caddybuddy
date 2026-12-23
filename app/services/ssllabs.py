@@ -2,6 +2,7 @@
 #
 # app/services/ssllabs.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -15,10 +16,9 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import Settings, get_settings
-from app.database.session import get_session_factory
+from app.database.session import DbSession, get_session_factory
 from app.repositories.sites import site_repository
 from app.repositories.ssllabs import ssllabs_repository
 from app.schemas.ssllabs import SslLabsScanStatus, SslLabsScheduleFrequency
@@ -518,6 +518,7 @@ class SslLabsService:
                 latest_scan = await ssllabs_repository.get_latest_scan_for_target(session, target_id)
             target.schedule_frequency = frequency
             target.next_scheduled_at = _next_scheduled_at_for_target(target, datetime.now(UTC))
+            await ssllabs_repository.save_target(session, target)
             await session.commit()
 
         if frequency is None:
@@ -610,6 +611,7 @@ class SslLabsService:
                     )
                 if force_new:
                     target.last_scan_started_at = now
+                    await ssllabs_repository.save_target(session, target)
                 await session.commit()
 
             task = asyncio.create_task(
@@ -723,6 +725,8 @@ class SslLabsService:
                         reference_includes_jitter=True,
                     )
 
+                await ssllabs_repository.save_target(session, target)
+            await ssllabs_repository.save_scan(session, scan)
             await session.commit()
         await self._publish_scan_event(target_id=target_id, scan_id=scan_id, status=status, payload=payload)
 
@@ -904,7 +908,7 @@ class SslLabsService:
             if client is not None:
                 await client.aclose()
 
-    async def prune_rank_history(self, session: AsyncSession, *, now: datetime | None = None) -> int:
+    async def prune_rank_history(self, session: DbSession, *, now: datetime | None = None) -> int:
         """Delete rank-history samples beyond the configured retention window."""
         reference = now or datetime.now(UTC)
         retention_days = await get_ssllabs_history_retention_days(session)
@@ -995,7 +999,7 @@ def available_history_ranges(retention_days: int) -> dict[str, str]:
 
 
 async def build_rank_history(
-    session: AsyncSession,
+    session: DbSession,
     *,
     range_key: str | None = None,
     now: datetime | None = None,

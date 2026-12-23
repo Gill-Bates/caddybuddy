@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/browser/analyzers.bundle.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (function () {
@@ -741,6 +742,16 @@
             const widthTolerance = Number(constants.SSLLABS_RETENTION_SCALE_WIDTH_TOLERANCE_PX ?? 2);
             const edgeTolerance = Number(constants.SSLLABS_RETENTION_EDGE_ALIGNMENT_TOLERANCE_PX ?? 2);
             const spacingTolerance = Number(constants.SSLLABS_RETENTION_SPACING_VARIANCE_TOLERANCE_PX ?? 2);
+            // The Unlimited glyph is the only label scaled up; a positional style would hit another one.
+            const fontSizes = labels.map((el) => parseFloat(styleOf(el)?.fontSize || '0'));
+            const unlimitedIndex = labels.findIndex((el) => el.textContent.trim() === '\u221e');
+            const passesUnlimitedGlyph = unlimitedIndex < 0
+                || fontSizes.every((size, index) => index === unlimitedIndex || size < fontSizes[unlimitedIndex]);
+            const tick = root.querySelector('.ssllabs-retention-tick');
+            const tickRect = tick instanceof Element ? rectOf(tick) : null;
+            const tickCentreDelta = tickRect
+                ? roundTo(Math.abs((tickRect.top + tickRect.bottom) - (sliderRect.top + sliderRect.bottom)) / 2, 2)
+                : 0;
             const passesAlignment = widthDelta <= widthTolerance
                 && edgeDelta <= edgeTolerance
                 && spacingVariance <= spacingTolerance;
@@ -759,6 +770,9 @@
                 labelWidths: widths,
                 sliderWidth: roundTo(sliderRect.width, 2),
                 passesAlignment,
+                passesUnlimitedGlyph,
+                tickCentreDelta,
+                passesTickCentring: tickCentreDelta <= 1,
             };
         })();
 
@@ -1376,7 +1390,7 @@
         const mobileToggle = document.querySelector('.mobile-menu-toggle');
         const appFooter = document.querySelector('.app-footer');
         const viewportPanels = Array.from(
-            document.querySelectorAll('.ssllabs-panel, .caddyfile-editor-panel, .sites-form-panel, .sites-list-panel')
+            document.querySelectorAll('.ssllabs-panel, .caddyfile-editor-panel, .sites-form-panel:not(.is-collapsed), .sites-list-panel')
         ).filter((panel) => panel instanceof Element && isVisible(panel) && !isVisuallyHidden(panel));
         const desktopHeaderContentGapExpected = Number(constants.APP_PAGE_HEADER_CONTENT_GAP_EXPECTED_PX ?? 35.2);
         const mobileHeaderContentGapExpected = Number(constants.APP_PAGE_HEADER_CONTENT_GAP_MOBILE_EXPECTED_PX ?? 14.4);
@@ -1521,7 +1535,19 @@
 
         let desktopPrimaryPanelHeightAlignment = primaryPanelHeightFallback;
         const pageGrid = page.querySelector(':scope > .row.app-grid');
-        if (isDesktopTwoColumnViewport && pageGrid instanceof Element) {
+        // A collapsed create panel must stack the grid; otherwise the columns align.
+        const isCollapsed = pageGrid instanceof Element && pageGrid.querySelector('.is-collapsed') !== null;
+        if (isDesktopTwoColumnViewport && isCollapsed) {
+            const rects = Array.from(pageGrid.children).filter(isVisible).map(rectOf);
+            const stacked = rects.every((rect, index) => index === 0 || rect.top >= rects[index - 1].bottom - panelHeightTolerance);
+            desktopPrimaryPanelHeightAlignment = {
+                present: true,
+                heights: rects.map((rect) => roundTo(rect.height, 2)),
+                delta: 0,
+                tolerance: panelHeightTolerance,
+                passesTolerance: stacked,
+            };
+        } else if (isDesktopTwoColumnViewport && pageGrid instanceof Element) {
             const isShown = (el) => el instanceof Element && isVisible(el) && !isVisuallyHidden(el);
             const columnSpans = Array.from(pageGrid.children)
                 .filter((child) => child instanceof Element)

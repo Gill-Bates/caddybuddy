@@ -2,6 +2,7 @@
 #
 # tests/test_caddyfile_utils.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -9,54 +10,21 @@ from __future__ import annotations
 import unittest
 
 from app.utils.caddyfile import (
-    _has_roughly_balanced_braces,
     _split_top_level_directives,
-    build_domain_directives,
     build_domain_site_preview,
     build_generated_site_block,
     build_maintenance_site_block,
+    caddy_syntax_text,
     directives_have_import,
-    directives_have_log_block,
     directives_have_security_header_block,
     extract_site_handler_from_directives,
     extract_upstream_from_directives,
-    prepare_domain_directives,
     snippet_is_defined,
     tls_snippet_names,
 )
 
 
 class CaddyfileUtilsTests(unittest.TestCase):
-    def test_build_domain_directives_rejects_upstream_injection(self) -> None:
-        with self.assertRaisesRegex(ValueError, "Upstream must be a single Caddy token"):
-            build_domain_directives(
-                upstream="127.0.0.1:8000\nheader {\n    X-Test injected\n}",
-                reverse_proxy_options=None,
-                encode_directives=None,
-                header_directives=None,
-                request_body_directives=None,
-                log_directives=None,
-                tls_directives=None,
-                basic_auth_directives=None,
-                custom_directives=None,
-            )
-
-    def test_prepare_domain_directives_reports_upstream_injection(self) -> None:
-        result = prepare_domain_directives(
-            upstream="127.0.0.1:8000\nheader {\n    X-Test injected\n}",
-            reverse_proxy_options=None,
-            encode_directives=None,
-            header_directives=None,
-            request_body_directives=None,
-            log_directives=None,
-            tls_directives=None,
-            basic_auth_directives=None,
-            custom_directives=None,
-        )
-
-        self.assertIn("Upstream must be a single Caddy token", result.errors)
-        self.assertIsNone(result.caddy_directives)
-
     def test_build_domain_site_preview_rejects_site_label_injection(self) -> None:
         with self.assertRaisesRegex(ValueError, "site label must not contain newlines or braces"):
             build_domain_site_preview(
@@ -66,35 +34,9 @@ class CaddyfileUtilsTests(unittest.TestCase):
                 ssl_enabled=True,
             )
 
-    def test_prepare_domain_directives_blocks_denied_custom_directive(self) -> None:
-        result = prepare_domain_directives(
-            upstream="127.0.0.1:8000",
-            reverse_proxy_options=None,
-            encode_directives=None,
-            header_directives=None,
-            request_body_directives=None,
-            log_directives=None,
-            tls_directives=None,
-            basic_auth_directives=None,
-            custom_directives="import /etc/caddy/*",
-        )
-
-        self.assertIn("Custom directive 'import' is not allowed.", result.errors)
-
-    def test_prepare_domain_directives_blocks_import_in_single_line_block(self) -> None:
-        result = prepare_domain_directives(
-            upstream="127.0.0.1:8000",
-            reverse_proxy_options=None,
-            encode_directives=None,
-            header_directives=None,
-            request_body_directives=None,
-            log_directives=None,
-            tls_directives=None,
-            basic_auth_directives=None,
-            custom_directives="handle /x { import foo }",
-        )
-
-        self.assertIn("Custom directive 'import' is not allowed.", result.errors)
+    def test_caddy_syntax_text_treats_backtick_tokens_as_raw_strings(self) -> None:
+        self.assertEqual(caddy_syntax_text("respond `color: #fff {` 200 # note"), 'respond "" 200')
+        self.assertEqual(caddy_syntax_text('respond `{"ok": true}}` 200'), 'respond "" 200')
 
     def test_extract_upstream_from_directives_ignores_multi_upstream_block(self) -> None:
         self.assertIsNone(
@@ -124,21 +66,6 @@ class CaddyfileUtilsTests(unittest.TestCase):
             )
         )
 
-    def test_prepare_domain_directives_reports_unmatched_closing_brace(self) -> None:
-        result = prepare_domain_directives(
-            upstream="127.0.0.1:8000",
-            reverse_proxy_options=None,
-            encode_directives=None,
-            header_directives=None,
-            request_body_directives=None,
-            log_directives=None,
-            tls_directives=None,
-            basic_auth_directives=None,
-            custom_directives="respond ok\n}",
-        )
-
-        self.assertIn("Caddy directives contain an unmatched closing brace.", result.errors)
-
     def test_build_domain_site_preview_ignores_invalid_upstream_token(self) -> None:
         preview = build_domain_site_preview(
             name="example.com",
@@ -164,8 +91,8 @@ class CaddyfileUtilsTests(unittest.TestCase):
         directives = '# note }\nhandle {\n    respond "}"\n}\nrespond "a { b"'
 
         self.assertEqual(len(_split_top_level_directives(directives)), 3)
-        self.assertTrue(_has_roughly_balanced_braces(directives))
-        self.assertFalse(_has_roughly_balanced_braces("handle {\n    respond ok\n"))
+        with self.assertRaisesRegex(ValueError, "unmatched closing brace"):
+            _split_top_level_directives("respond ok\n}")
 
 
 class SmartImportHelpersTests(unittest.TestCase):
@@ -196,26 +123,6 @@ class SmartImportHelpersTests(unittest.TestCase):
 
     def test_directives_have_import_returns_false_when_none(self) -> None:
         self.assertFalse(directives_have_import(None, "security_headers"))
-
-    # --- directives_have_log_block ---
-
-    def test_directives_have_log_block_detects_log_block(self) -> None:
-        self.assertTrue(directives_have_log_block("log {\n    output stdout\n}"))
-
-    def test_directives_have_log_block_returns_false_without_log(self) -> None:
-        self.assertFalse(directives_have_log_block("reverse_proxy app:8000"))
-
-    def test_directives_have_log_block_ignores_commented_log_block(self) -> None:
-        self.assertFalse(directives_have_log_block("# log {\n#     output stdout\n# }"))
-
-    def test_directives_have_log_block_returns_false_when_none(self) -> None:
-        self.assertFalse(directives_have_log_block(None))
-
-    def test_directives_have_log_block_ignores_log_in_string(self) -> None:
-        self.assertFalse(directives_have_log_block('respond "log { output stdout }"'))
-
-    def test_directives_have_log_block_does_not_match_log_append(self) -> None:
-        self.assertFalse(directives_have_log_block("log_append foo bar"))
 
     # --- directives_have_security_header_block ---
 
@@ -348,6 +255,7 @@ class SmartImportHelpersTests(unittest.TestCase):
         )
 
         self.assertEqual(snippets, frozenset({"cf_dns"}))
+        self.assertEqual(tls_snippet_names("(inline_dns) { tls { dns cf } }"), frozenset({"inline_dns"}))
         self.assertIn("    import cf_dns\n", block)
         self.assertNotIn("proxy_app", block)
 

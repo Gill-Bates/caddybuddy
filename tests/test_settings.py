@@ -2,6 +2,7 @@
 #
 # tests/test_settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from app.config.settings import (
 
 def _settings_kwargs(**overrides: object) -> dict[str, object]:
     values: dict[str, object] = {
-        "CADDYBUDDY_SECRET_KEY": "StrongSecretKey-1234567890abcdef",
+        "SECRET_KEY": "StrongSecretKey-1234567890abcdef",
     }
     values.update(overrides)
     return values
@@ -68,17 +69,28 @@ class SettingsValidationTests(unittest.TestCase):
         # fields without an explicit alias rely on; the key strength check still applies.
         with patch.dict(
             os.environ,
+            {"SECRET_KEY": ""},
+            clear=True,
+        ):
+            settings = Settings(Secret_Key="StrongSecretKey-1234567890abcdef")
+            self.assertEqual(settings.secret_key.get_secret_value(), "StrongSecretKey-1234567890abcdef")
+            with self.assertRaisesRegex(ValueError, "Set a strong secret key"):
+                Settings(Secret_Key="short")
+
+    def test_removed_variable_names_are_ignored(self) -> None:
+        with patch.dict(
+            os.environ,
             {
-                "CB_SECRET_KEY": "",
-                "CADDYBUDDY_SECRET_KEY": "",
-                "SECRET_KEY": "",
+                "SECRET_KEY": "StrongSecretKey-1234567890abcdef",
+                "CB_SECRET_KEY": "IgnoredSecretKey-1234567890abcdef",
+                "CB_CADDY_CERTIFICATES_PATH": "/srv/ignored/certificates",
             },
             clear=True,
         ):
-            settings = Settings(caddybuddy_SECRET_KEY="StrongSecretKey-1234567890abcdef")
-            self.assertEqual(settings.secret_key.get_secret_value(), "StrongSecretKey-1234567890abcdef")
-            with self.assertRaisesRegex(ValueError, "Set a strong secret key"):
-                Settings(caddybuddy_SECRET_KEY="short")
+            settings = Settings()
+
+        self.assertEqual(settings.secret_key.get_secret_value(), "StrongSecretKey-1234567890abcdef")
+        self.assertNotEqual(str(settings.caddy_certificates_path), "/srv/ignored/certificates")
 
     def test_caddy_api_url_uses_cb_env_only(self) -> None:
         with patch.dict(
@@ -90,7 +102,7 @@ class SettingsValidationTests(unittest.TestCase):
             clear=True,
         ):
             settings = Settings(
-                CB_SECRET_KEY="StrongSecretKey-1234567890abcdef",
+                SECRET_KEY="StrongSecretKey-1234567890abcdef",
             )
 
         self.assertEqual(settings.caddy_admin_url, DEFAULT_CADDY_ADMIN_URL)
@@ -106,7 +118,7 @@ class SettingsValidationTests(unittest.TestCase):
             clear=True,
         ):
             settings = Settings(
-                CB_SECRET_KEY="StrongSecretKey-1234567890abcdef",
+                SECRET_KEY="StrongSecretKey-1234567890abcdef",
             )
 
         self.assertEqual(settings.caddy_api_url, DEFAULT_CADDY_ADMIN_URL)

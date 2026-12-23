@@ -2,6 +2,7 @@
 #
 # docker/entrypoint.sh
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 # Runs as root to bootstrap directories/permissions, then drops to app user.
@@ -60,7 +61,7 @@ verify_caddyfile_mount() {
 
 
 ensure_caddy_cert_permissions() {
-    local cert_dir="${CB_CADDY_CERTIFICATES_PATH:-$DEFAULT_CERT_PATH}"
+    local cert_dir="${CADDY_CERTIFICATES_PATH:-$DEFAULT_CERT_PATH}"
     local segment_count
     local acl_failures=0
     local current
@@ -69,7 +70,7 @@ ensure_caddy_cert_permissions() {
     case "$cert_dir" in
         /*) ;;
         *)
-            echo "ERROR: CB_CADDY_CERTIFICATES_PATH must be an absolute path: $cert_dir" >&2
+            echo "ERROR: CADDY_CERTIFICATES_PATH must be an absolute path: $cert_dir" >&2
             exit 1
             ;;
     esac
@@ -78,7 +79,7 @@ ensure_caddy_cert_permissions() {
     # needs no existing components, so an absent path still reaches the no-op below.
     cert_dir="$(readlink -m -- "$cert_dir" 2>/dev/null || true)"
     if [ -z "$cert_dir" ]; then
-        echo "ERROR: could not resolve CB_CADDY_CERTIFICATES_PATH" >&2
+        echo "ERROR: could not resolve CADDY_CERTIFICATES_PATH" >&2
         exit 1
     fi
 

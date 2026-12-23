@@ -2,6 +2,7 @@
 #
 # app/services/supervisor.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -31,10 +32,10 @@ _ALLOWED_SYSTEMCTL_ACTIONS = frozenset({"restart", "reload", "is-active"})
 async def _communicate_with_timeout(process: asyncio.subprocess.Process, timeout: float) -> tuple[bytes, bytes]:
     try:
         return await asyncio.wait_for(process.communicate(), timeout=timeout)
-    except TimeoutError:
-        process.kill()
-        with suppress(Exception):
-            await process.wait()
+    except (TimeoutError, asyncio.CancelledError):
+        with suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
         raise
 
 

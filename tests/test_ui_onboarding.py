@@ -2,6 +2,7 @@
 #
 # tests/test_ui_onboarding.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -309,7 +310,7 @@ class UIOnboardingTests(unittest.TestCase):
         )
 
     def test_failed_preflight_keeps_wizard_on_step_two_with_field_error(self) -> None:
-        """Regression: an unreachable Admin API must surface on step 2, not jump to step 3."""
+        """Regression: an unreachable Admin API must surface on step 3, not jump to step 4."""
         app = self._build_app()
         current_user = SimpleNamespace(username="admin", role="admin")
         # Host mode, preflight ran but the Admin API was unreachable -> failed, not passed.

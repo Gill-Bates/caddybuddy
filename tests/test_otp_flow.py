@@ -2,12 +2,16 @@
 #
 # tests/test_otp_flow.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """End-to-end TOTP flows against a real temporary SQLite database."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import tempfile
 import time
 import unittest
@@ -15,10 +19,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.config.limiter import limiter
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.utils.hidden_captcha import CaptchaOutcome
 from tests.env_overrides import ModuleEnv, clear_auth_key_caches
 
@@ -26,11 +29,13 @@ _ENV = ModuleEnv()
 
 from fastapi.testclient import TestClient
 
-from app.models.base import Base
+import app.services.auth as auth_module
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.routers.ui.auth import router as auth_router
-from app.services.auth import auth_service
+from app.services.auth import SecondFactor, SecondFactorConflictError, auth_service
+from app.services.runtime_settings import MailPinMode
+from tests.db_support import create_test_session_factory
 from tests.totp_oracle import totp_code
 from tests.ui_test_app import build_ui_test_app, extract_csrf_token
 
@@ -62,10 +67,7 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "otp.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
+        self.session_factory = create_test_session_factory(database_path)
 
         self.clock = _FixedClock()
         self._clock_patcher = patch("app.utils.otp.time", new=SimpleNamespace(time=self.clock.time))
@@ -84,12 +86,12 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         self._clock_patcher.stop()
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
         get_settings.cache_clear()
         clear_auth_key_caches()
 
-    async def _load_user(self, session: AsyncSession) -> User:
+    async def _load_user(self, session: DbSession) -> User:
         user = await user_repository.get_by_id(session, self.user_id)
         assert user is not None
         return user
@@ -112,6 +114,26 @@ class _OtpDatabaseTestCase(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         self.assertIsNotNone(recovery_codes)
         return secret, recovery_codes
+
+    async def _store_legacy_recovery_codes(self, codes: list[str]) -> list[str]:
+        """Replace the stored list with plain HMAC-SHA256 digests, as an earlier release wrote them."""
+        key = hmac.digest(auth_module._password_pepper_bytes(), b"caddybuddy-otp-recovery-v1", hashlib.sha256)
+        digests = [hmac.digest(key, code.encode("ascii"), hashlib.sha256).hex() for code in codes]
+        async with self.session_factory() as session:
+            user = await self._load_user(session)
+            replaced = await user_repository.consume_recovery_code(
+                session,
+                user,
+                previous_codes=user.otp_recovery_codes,
+                remaining_codes=json.dumps(digests, separators=(",", ":")),
+            )
+            await session.commit()
+        self.assertTrue(replaced)
+        return digests
+
+    async def _stored_recovery_digests(self) -> list[str]:
+        async with self.session_factory() as session:
+            return json.loads((await self._load_user(session)).otp_recovery_codes or "[]")
 
     async def _verify(self, code: str) -> str | None:
         async with self.session_factory() as session:
@@ -158,9 +180,42 @@ class OtpFlowIntegrationTests(_OtpDatabaseTestCase):
         for code in recovery_codes:
             self.assertNotIn(code, stored)
 
+        key = hmac.digest(auth_module._password_pepper_bytes(), b"caddybuddy-otp-recovery-v1", hashlib.sha256)
+        legacy_digests = {hmac.digest(key, code.encode("ascii"), hashlib.sha256).hex() for code in recovery_codes}
+        self.assertFalse(legacy_digests & set(json.loads(stored)), "New codes must not use the legacy digest format.")
+
         self.assertEqual(await self._verify(recovery_codes[0].upper()), "recovery")
         self.assertIsNone(await self._verify(recovery_codes[0]))
         self.assertEqual(await self._verify(recovery_codes[1]), "recovery")
+        self.assertIsNone(await self._verify("0123456789abcdef"))
+
+    async def test_legacy_recovery_codes_are_accepted_once_next_to_the_totp_secret(self) -> None:
+        secret, recovery_codes = await self._enroll()
+        digests = await self._store_legacy_recovery_codes(recovery_codes)
+
+        self.assertEqual(await self._verify(recovery_codes[0].upper()), "recovery")
+        self.assertIsNone(await self._verify(recovery_codes[0]))
+        self.assertEqual(await self._stored_recovery_digests(), digests[1:])
+        self.assertIsNone(await self._verify("0123456789abcdef"))
+        self.assertIsNone(await self._verify(digests[1]))
+        self.assertEqual(await self._stored_recovery_digests(), digests[1:])
+
+        # The encrypted secret and the replay marker are untouched by the legacy path.
+        self.assertIsNone(await self._verify(totp_code(secret, self.clock.counter)))
+        self.clock.counter += 1
+        self.assertEqual(await self._verify(totp_code(secret, self.clock.counter)), "totp")
+
+    async def test_concurrent_use_of_one_legacy_recovery_code_succeeds_once(self) -> None:
+        _secret, recovery_codes = await self._enroll()
+        await self._store_legacy_recovery_codes(recovery_codes)
+
+        async with self.session_factory() as first, self.session_factory() as second:
+            user_first = await self._load_user(first)
+            user_second = await self._load_user(second)
+            self.assertEqual(await auth_service.verify_otp_factor(first, user_first, recovery_codes[0]), "recovery")
+            await first.commit()
+            self.assertIsNone(await auth_service.verify_otp_factor(second, user_second, recovery_codes[0]))
+            await second.commit()
 
     async def test_disable_removes_all_otp_credentials(self) -> None:
         secret, recovery_codes = await self._enroll()
@@ -182,6 +237,33 @@ class OtpFlowIntegrationTests(_OtpDatabaseTestCase):
         self.assertIsNone(await self._verify(recovery_codes[0]))
 
 
+class SecondFactorExclusionTests(_OtpDatabaseTestCase):
+    async def test_totp_enrollment_is_refused_while_mail_pin_is_on(self) -> None:
+        async with self.session_factory() as session:
+            user = await self._load_user(session)
+            await user_repository.enable_mail_pin(session, user)
+            await session.commit()
+            with self.assertRaises(SecondFactorConflictError):
+                await auth_service.begin_otp_enrollment(session, user)
+            with self.assertRaises(SecondFactorConflictError):
+                await auth_service.confirm_otp_enrollment(session, user, "123456")
+            self.assertIsNone(user.otp_secret)
+    async def test_required_second_factor_follows_the_account_and_the_mode(self) -> None:
+        async with self.session_factory() as session:
+            user = await self._load_user(session)
+            with patch("app.services.auth.get_mail_pin_mode", return_value=MailPinMode.SECOND_FACTOR):
+                self.assertIs(await auth_service.required_second_factor(session, user), SecondFactor.NONE)
+                await user_repository.enable_mail_pin(session, user)
+                self.assertIs(await auth_service.required_second_factor(session, user), SecondFactor.MAIL_PIN)
+            for mode in (MailPinMode.OFF, MailPinMode.LOGIN):
+                with patch("app.services.auth.get_mail_pin_mode", return_value=mode):
+                    self.assertIs(await auth_service.required_second_factor(session, user), SecondFactor.NONE)
+    async def test_totp_wins_when_a_hand_edited_row_has_both_flags(self) -> None:
+        async with self.session_factory() as session:
+            user = await self._load_user(session)
+            user.otp_enabled = True
+            user.mail_pin_enabled = True
+            self.assertIs(await auth_service.required_second_factor(session, user), SecondFactor.TOTP)
 class OtpLoginIntegrationTests(_OtpDatabaseTestCase):
     """Drive the browser login routes against the same real database."""
 
@@ -258,6 +340,21 @@ class OtpLoginIntegrationTests(_OtpDatabaseTestCase):
             self._submit_password(client)
             reused_recovery = self._submit_code(client, recovery_codes[0])
         self.assertEqual(reused_recovery.status_code, 403)
+
+    async def test_login_accepts_a_legacy_recovery_code_once(self) -> None:
+        _secret, recovery_codes = await self._enroll()
+        await self._store_legacy_recovery_codes(recovery_codes)
+
+        with self._build_client() as client:
+            self._submit_password(client)
+            accepted = self._submit_code(client, recovery_codes[2])
+        self.assertEqual(accepted.status_code, 303)
+        self.assertEqual(accepted.headers["location"], "/sites")
+
+        with self._build_client() as client:
+            self._submit_password(client)
+            reused = self._submit_code(client, recovery_codes[2])
+        self.assertEqual(reused.status_code, 403)
 
 
 if __name__ == "__main__":

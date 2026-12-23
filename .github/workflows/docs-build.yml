@@ -33,8 +33,6 @@ on:
       - "Docker Multi-Arch Build"
     types:
       - completed
-  schedule:
-    - cron: "17 4 * * 1"
 
 permissions:
   contents: read
@@ -48,7 +46,7 @@ jobs:
     if: >-
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -123,7 +121,7 @@ jobs:
 
   security-scan:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -187,7 +185,7 @@ jobs:
     needs:
       - build
       - security-scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       pages: write
       id-token: write

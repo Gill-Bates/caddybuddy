@@ -2,6 +2,7 @@
 #
 # tests/test_docs_workflow.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -43,7 +44,6 @@ def test_docs_workflow_uses_one_reproducible_build_and_root_config() -> None:
     workflow = Path(".github/workflows/docs-build.yml").read_text(encoding="utf-8")
 
     assert "workflow_run:" in workflow
-    assert "schedule:" in workflow
     assert "python3 tools/pyproject-deps.py docs > requirements-docs.txt" in workflow
     assert "cp CHANGELOG.md docs/changelog.md" in workflow
     assert "cp LICENSE docs/license.md" in workflow

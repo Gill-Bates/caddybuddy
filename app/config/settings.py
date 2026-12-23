@@ -2,6 +2,7 @@
 #
 # app/config/settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import logging
@@ -65,12 +66,7 @@ class Settings(BaseSettings):
     )
     secret_key: SecretStr = Field(
         default=SecretStr("change-me-in-production"),
-        validation_alias=AliasChoices(
-            "CB_SECRET_KEY",
-            "CADDYBUDDY_SECRET_KEY",
-            "SECRET_KEY",
-            "secret_key",
-        ),
+        validation_alias="SECRET_KEY",
     )
     password_pepper: SecretStr | None = Field(
         default=None,
@@ -108,7 +104,7 @@ class Settings(BaseSettings):
         ),
     )
     database_url: str = Field(
-        default="sqlite+aiosqlite:///data/caddybuddy.db",
+        default="sqlite:///data/caddybuddy.db",
         validation_alias=AliasChoices("DATABASE_URL", "database_url"),
     )
     session_https_only: bool = Field(
@@ -282,11 +278,7 @@ class Settings(BaseSettings):
     mounted_caddyfile_path: Path | None = Field(default=DEFAULT_CADDYFILE_PATH)
     caddy_certificates_path: Path | None = Field(
         default=Path("/var/lib/caddy/.local/share/caddy/certificates"),
-        validation_alias=AliasChoices(
-            "CB_CADDY_CERTIFICATES_PATH",
-            "CADDY_CERTIFICATES_PATH",
-            "caddy_certificates_path",
-        ),
+        validation_alias="CADDY_CERTIFICATES_PATH",
     )
     ssllabs_api_base_url: str = Field(
         default="https://api.ssllabs.com/api/v4",
@@ -552,7 +544,7 @@ class Settings(BaseSettings):
         if secret_key in _INSECURE_SECRET_VALUES or len(secret_key) < _MIN_SECRET_LENGTH:
             raise ValueError(
                 f"Set a strong secret key of at least {_MIN_SECRET_LENGTH} characters via "
-                "CB_SECRET_KEY, CADDYBUDDY_SECRET_KEY, or SECRET_KEY."
+                "SECRET_KEY."
             )
 
         if self.password_pepper is not None:

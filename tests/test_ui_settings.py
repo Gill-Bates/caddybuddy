@@ -2,6 +2,7 @@
 #
 # tests/test_ui_settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -19,10 +20,11 @@ from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv()
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.database.session import get_db_session
+from app.routers.ui.mail_settings import router as mail_settings_router
 from app.routers.ui.settings import router as settings_router
 from app.services.passkeys import MAX_PASSKEYS_PER_USER
 from app.services.runtime_settings import SSLLABS_RETENTION_DEFAULT_DAYS
@@ -31,6 +33,37 @@ from tests.ui_test_app import build_ui_test_app, extract_csrf_token
 
 def tearDownModule() -> None:
     _ENV.restore()
+
+
+def _page_router() -> APIRouter:
+    # The settings template links to the mail routes, so the page needs both routers.
+    router = APIRouter()
+    router.include_router(settings_router)
+    router.include_router(mail_settings_router)
+    return router
+
+
+def default_mail_state(**overrides: object) -> dict[str, object]:
+    state: dict[str, object] = {
+        "mode": "off",
+        "smtp": {
+            "host": "",
+            "port": 587,
+            "security": "starttls",
+            "verify_certificate": True,
+            "username": "",
+            "password_set": False,
+            "sender_address": "",
+            "sender_name": "CaddyBuddy",
+        },
+        "smtp_tested": False,
+        "smtp_locked": False,
+        "account_email": None,
+        "mail_pin_enabled": False,
+        "mail_pin_card": "mode_unavailable",
+    }
+    state.update(overrides)
+    return state
 
 
 class UISettingsTests(unittest.TestCase):
@@ -64,6 +97,12 @@ class UISettingsTests(unittest.TestCase):
             new=AsyncMock(),
         )
         self.ssllabs_startup_patcher.start()
+        # The mail state is read from the database; the mocked session cannot answer that.
+        self.mail_state_patcher = patch(
+            "app.routers.ui.settings.get_mail_settings_page_state",
+            new=AsyncMock(return_value=default_mail_state()),
+        )
+        self.mail_state = self.mail_state_patcher.start()
 
     def tearDown(self) -> None:
         self.onboarding_patcher.stop()
@@ -71,6 +110,7 @@ class UISettingsTests(unittest.TestCase):
         self.retention_patcher.stop()
         self.maintenance_page_patcher.stop()
         self.ssllabs_startup_patcher.stop()
+        self.mail_state_patcher.stop()
         get_settings.cache_clear()
 
     @staticmethod
@@ -79,7 +119,7 @@ class UISettingsTests(unittest.TestCase):
 
     def _build_app(self):
         return build_ui_test_app(
-            settings_router,
+            _page_router(),
             session_override=self._session_override,
             stub_routes=[
                 ("GET", "/", "home_page"),
@@ -108,6 +148,7 @@ class UISettingsTests(unittest.TestCase):
         self.assertIn('id="settingsGeneralTab"', template)
         self.assertIn('id="settingsSecurityTab"', template)
         self.assertIn('id="settingsPasskeyTab"', template)
+        self.assertIn('id="settingsMailTab"', template)
         self.assertIn('id="settingsSslLabsTab"', template)
         self.assertIn('class="tab-content" id="settingsTabContent"', template)
         # app-status.js returns early without this element, leaving the status spinner running.
@@ -377,8 +418,9 @@ class UISettingsTests(unittest.TestCase):
         self.assertIn('class="ssllabs-retention-tick"', response.text, "Retention slider must have individual tick bubbles")
         self.assertIn('class="ssllabs-retention-labels"', response.text, "Retention slider must have tick label container")
         self.assertIn('class="ssllabs-retention-label"', response.text, "Retention slider must have individual tick labels")
-        # Factory default retention is unlimited (0 days), the first slider position.
-        self.assertIn('value="0"', response.text)
+        # Unlimited stays zero days in storage but is the final slider position.
+        self.assertIn('data-retention-values="[7, 14, 30, 90, 180, 365, 0]"', response.text)
+        self.assertIn('data-active-index="6"', response.text)
         self.assertEqual(response.text.count('class="ssllabs-retention-tick"'), 7)
         self.assertEqual(response.text.count('class="ssllabs-retention-label"'), 7)
         self.assertIn('class="badge cb-pill text-bg-secondary" id="ssllabs-retention-badge"', response.text)
@@ -393,8 +435,6 @@ class UISettingsTests(unittest.TestCase):
         self.assertNotIn("365d", response.text, "365 days must not appear as '365d' — use '1y'")
         # Slider range must span exactly 0 … len(values)-1 to match the label grid
         self.assertRegex(response.text, r'min="0"\s+max="6"', "Slider range must cover 7 steps (0-6) for the 7 retention values")
-        # data-retention-values must expose the full allowed set for the JS formatLabel
-        self.assertIn('data-retention-values="[0, 7, 14, 30, 90, 180, 365]"', response.text, "data-retention-values must list all allowed retention day counts")
 
     def test_settings_page_restarts_onboarding_wizard(self) -> None:
         app = self._build_app()

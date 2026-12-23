@@ -1,4 +1,4 @@
-# Set CB_SECRET_KEY in the environment or in docker/.env before starting Compose.
+# Set SECRET_KEY in the environment or in docker/.env before starting Compose.
 services:
   caddybuddy:
     image: giiibates/caddybuddy:${CADDYBUDDY_VERSION:-latest}
@@ -10,9 +10,9 @@ services:
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       TZ: ${TZ:-Etc/UTC}
-      CB_SECRET_KEY: "${CB_SECRET_KEY:?required - generate with openssl rand -base64 32}"
+      SECRET_KEY: "${SECRET_KEY:?required - generate with openssl rand -base64 32}"
+      CADDY_CERTIFICATES_PATH: /var/lib/caddy/.local/share/caddy/certificates
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
-      CB_CADDY_CERTIFICATES_PATH: /var/lib/caddy/.local/share/caddy/certificates
     logging:
       driver: json-file
       options:

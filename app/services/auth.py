@@ -2,6 +2,7 @@
 #
 # app/services/auth.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -11,22 +12,25 @@ import base64
 import hmac
 import logging
 from datetime import UTC, datetime
+from enum import StrEnum
 from functools import cache
 from hashlib import sha256
+from sqlite3 import IntegrityError
 
 import bcrypt
 from cryptography.fernet import Fernet, InvalidToken
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.settings import (
     _INSECURE_ADMIN_PASSWORD_VALUES,
     _MIN_ADMIN_PASSWORD_LENGTH,
     get_settings,
 )
+from app.database.session import DbSession
 from app.models.entities import User
 from app.repositories.users import user_repository
+from app.services.runtime_settings import MailPinMode, get_mail_pin_mode
 from app.utils.otp import (
+    RecoveryMatch,
     build_provisioning_uri,
     consume_recovery_code,
     generate_recovery_codes,
@@ -72,8 +76,47 @@ def _recovery_code_key() -> bytes:
     return hmac.digest(_password_pepper_bytes(), b"caddybuddy-otp-recovery-v1", sha256)
 
 
+@cache
+def _mail_pin_key() -> bytes:
+    """Derive the domain-separated key of the mail PIN digests."""
+    return hmac.digest(_password_pepper_bytes(), b"caddybuddy-mail-pin-v1", sha256)
+
+
+@cache
+def _stored_secret_fernet() -> Fernet:
+    """Return the Fernet instance that encrypts the SMTP password at rest."""
+    key = hmac.digest(_password_pepper_bytes(), b"caddybuddy-smtp-fernet-v1", sha256)
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def mail_pin_key() -> bytes:
+    return _mail_pin_key()
+
+
+def encrypt_stored_secret(secret: str) -> str:
+    """Encrypt a secret that has to be read back later, such as the SMTP password."""
+    return _stored_secret_fernet().encrypt(secret.encode("utf-8")).decode("ascii")
+
+
+def decrypt_stored_secret(token: str) -> str | None:
+    """Return the plaintext, or None when the token is empty or cannot be decrypted."""
+    if not token:
+        return None
+    try:
+        return _stored_secret_fernet().decrypt(token.encode("ascii")).decode("utf-8")
+    except (InvalidToken, UnicodeError):
+        logger.error("Could not decrypt a stored secret.")
+        return None
+
+
 class WeakPasswordError(ValueError):
     """Raised when a password does not satisfy the minimum policy."""
+class SecondFactorConflictError(ValueError):
+    """Raised when TOTP and mail PIN would be active on the same account."""
+class SecondFactor(StrEnum):
+    NONE = "none"
+    TOTP = "totp"
+    MAIL_PIN = "mail_pin"
 
 
 class AuthService:
@@ -167,7 +210,7 @@ class AuthService:
 
     async def authenticate(
         self,
-        session: AsyncSession,
+        session: DbSession,
         username: str,
         password: str,
         *,
@@ -214,10 +257,24 @@ class AuthService:
             logger.error("Could not decrypt stored OTP secret.")
             return None
 
-    async def begin_otp_enrollment(self, session: AsyncSession, user: User) -> str | None:
-        """Create and persist a pending encrypted TOTP secret for ``user``."""
+    async def required_second_factor(self, session: DbSession, user: User) -> SecondFactor:
+        """Decide which second factor follows a password or passkey sign-in."""
+        if user.otp_enabled:
+            if user.mail_pin_enabled:
+                logger.warning("User id=%s has TOTP and mail PIN enabled; TOTP wins.", user.id)
+            return SecondFactor.TOTP
+        if user.mail_pin_enabled and await get_mail_pin_mode(session) is MailPinMode.SECOND_FACTOR:
+            return SecondFactor.MAIL_PIN
+        return SecondFactor.NONE
+
+    async def begin_otp_enrollment(self, session: DbSession, user: User) -> str | None:
+        """Create and persist a pending encrypted TOTP secret for ``user``.
+        Raises SecondFactorConflictError while mail PIN is enabled.
+        """
         if user.otp_enabled:
             return None
+        if user.mail_pin_enabled:
+            raise SecondFactorConflictError("Turn off email PIN before setting up an authenticator app.")
         secret = generate_totp_secret()
         if not await user_repository.start_otp_enrollment(session, user, self._encrypt_otp_secret(secret)):
             return None
@@ -235,13 +292,15 @@ class AuthService:
 
     async def confirm_otp_enrollment(
         self,
-        session: AsyncSession,
+        session: DbSession,
         user: User,
         code: str,
     ) -> list[str] | None:
         """Enable a pending OTP secret and return one-time recovery codes."""
         if user.otp_enabled:
             return None
+        if user.mail_pin_enabled:
+            raise SecondFactorConflictError("Turn off email PIN before setting up an authenticator app.")
         secret = self._decrypt_otp_secret(user.otp_secret)
         if secret is None:
             return None
@@ -260,23 +319,24 @@ class AuthService:
             return None
         return recovery_codes
 
-    async def verify_otp_factor(self, session: AsyncSession, user: User, code: str) -> str | None:
+    async def verify_otp_factor(self, session: DbSession, user: User, code: str) -> str | None:
         """Verify a TOTP or one-time recovery code and atomically consume it."""
         if not user.otp_enabled:
             return None
         secret = self._decrypt_otp_secret(user.otp_secret)
-        counter = verify_totp(secret, code) if secret is not None else None
+        # An unusable secret takes the same verification path as a valid one.
+        counter = verify_totp(secret or "", code, last_step=user.otp_last_verified_counter)
         if counter is not None:
             if await user_repository.consume_otp_counter(session, user, counter):
                 return "totp"
             return None
 
-        success, remaining_codes = consume_recovery_code(
+        match, remaining_codes = consume_recovery_code(
             code,
             user.otp_recovery_codes,
             key=_recovery_code_key(),
         )
-        if not success:
+        if match is RecoveryMatch.NONE:
             return None
         if await user_repository.consume_recovery_code(
             session,
@@ -284,16 +344,18 @@ class AuthService:
             previous_codes=user.otp_recovery_codes,
             remaining_codes=remaining_codes,
         ):
+            if match is RecoveryMatch.LEGACY:
+                logger.info("Recovery code in the legacy digest format was used for user_id=%s.", user.id)
             return "recovery"
         return None
 
-    async def disable_otp(self, session: AsyncSession, user: User) -> bool:
+    async def disable_otp(self, session: DbSession, user: User) -> bool:
         """Disable OTP and remove its secret, recovery codes, and replay marker."""
         return await user_repository.disable_otp(session, user)
 
     async def ensure_default_admin(
         self,
-        session: AsyncSession,
+        session: DbSession,
         *,
         username: str,
         password: str,
@@ -310,7 +372,7 @@ class AuthService:
             )
         password_hash = await self.hash_password(password)
         try:
-            async with session.begin_nested():
+            async with session.savepoint():
                 return await user_repository.create(
                     session,
                     username=username,

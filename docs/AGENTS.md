@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-15 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # docs
 
@@ -25,9 +25,11 @@ Source content for the user manual (Zensical site), published to GitHub Pages (`
 - This is documentation content (Markdown), not application code — changes here don't require `pytest`, but should stay consistent with actual `app/` behavior (this repo has `tests/test_docs_workflow.py` asserting on docs build/workflow expectations).
 - `docs/changelog.md` and `docs/license.md` are copied from `../CHANGELOG.md` and `../LICENSE` by `.github/workflows/docs-build.yml` and are gitignored. Edit the root sources, never these generated copies.
 - Navigation structure and active plugin config (search, minify, git revision dates) live in `../zensical.toml`, not here — update both together when adding or moving pages.
+- Keep UI labels, defaults, request paths and recovery steps aligned with their implementation. Pending tasks and test results belong in local reports, not end-user pages. `AGENTS.md` is excluded from the published site.
 
 ### Testing Requirements
-- `tests/test_docs_workflow.py` covers docs build/workflow assumptions; a real `zensical build --config-file zensical.toml --strict --clean` (extras in `pyproject.toml`'s `docs` group) is the practical way to verify rendering.
+- `tests/test_docs_workflow.py` covers build assumptions. Copy the generated changelog/license inputs before running `zensical build --config-file zensical.toml --strict --clean` with the pinned docs extra. When the application environment is shared, `uv tool run --from zensical==0.1.7 zensical` keeps docs tooling separate.
+- Build disposable verification output in a temporary copy outside the repository. Check navigation targets and internal anchors; a rendered site alone does not prove the prose matches the application.
 
 ## Dependencies
 

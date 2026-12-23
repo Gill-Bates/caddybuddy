@@ -1,0 +1,12 @@
+{# Context: purpose (login|enroll), username, code, expires_minutes. Keep in sync with mail_pin.txt. #}
+{% extends "_layout.html" %}
+{% block heading %}{% if purpose == "enroll" %}Confirm your email sign-in{% else %}Your sign-in code{% endif %}{% endblock %}
+{% block preheader %}The code is valid for {{ expires_minutes }} minutes.{% endblock %}
+{% block content %}
+<p style="margin:0 0 16px 0;">Hello {{ username }},</p>
+<p style="margin:0 0 20px 0;">{% if purpose == "enroll" %}use the following code to confirm email sign-in for your CaddyBuddy account:{% else %}use the following code to sign in to your CaddyBuddy account:{% endif %}</p>
+<p style="margin:0 0 20px 0; padding:16px 24px; background-color:#ecf4f3; border:1px solid #c3dddb; border-radius:8px; text-align:center; font-size:32px; line-height:40px; letter-spacing:6px; text-indent:6px; font-weight:600; color:#115e59; font-family:'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;">{{ code }}</p>
+<p style="margin:0 0 16px 0;">Valid for <strong>{{ expires_minutes }} minutes</strong>, and usable only once.</p>
+<p style="margin:0 0 16px 0; font-size:13px; color:#5c6773;">Enter it on the CaddyBuddy page you started from. We never ask you for this code by email, phone or chat.</p>
+<p style="margin:0; font-size:13px; color:#5c6773;">If you did not request this, ignore this email. The code expires on its own and no one can sign in without it.</p>
+{% endblock %}

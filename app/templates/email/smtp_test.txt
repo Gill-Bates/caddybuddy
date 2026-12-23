@@ -1,0 +1,7 @@
+Subject: CaddyBuddy SMTP test
+This test message confirms that CaddyBuddy can send email with the SMTP settings
+you entered.
+
+No action is needed. You can delete this message.
+
+- CaddyBuddy

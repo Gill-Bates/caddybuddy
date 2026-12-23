@@ -2,6 +2,7 @@
 #
 # tests/test_supervisor.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -346,3 +347,29 @@ async def test_get_caddy_supervisor_uses_runtime_caddyfile_for_docker():
 
     assert isinstance(supervisor, DockerSupervisor)
     assert supervisor.caddyfile_path == "/runtime/Caddyfile"
+
+
+@pytest.mark.anyio
+async def test_outer_control_cancellation_kills_and_reaps_the_process():
+    from app.services.caddy import CaddyServiceError
+    from app.services.renewal import CertificateRenewalService
+
+    started = asyncio.Event()
+
+    class HangingProcess(MockProcess):
+        async def communicate(self):
+            started.set()
+            await asyncio.Event().wait()
+
+    process = HangingProcess()
+    with patch("app.services.renewal.get_settings", return_value=SimpleNamespace(
+        caddy_control_timeout_seconds=0.01
+    )):
+        service = CertificateRenewalService(AsyncMock())
+    with pytest.raises(CaddyServiceError, match="timed out"):
+        await service._with_control_timeout(
+            _communicate_with_timeout(process, 60), "Caddy restart"
+        )
+    assert started.is_set()
+    assert process.killed
+    assert process.wait_called

@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/views.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import { THEMES } from './constants.mjs';
@@ -53,6 +54,14 @@ export const VIEW_DEFS = [
     { name: 'dashboard', url: '/', scope: 'dashboard' },
     { name: 'caddyfile', url: '/caddyfile', scope: 'caddyfile' },
     { name: 'sites', url: '/sites', scope: 'sites', extraDevices: TABLE_VIEW_EXTRA_DEVICES },
+    // The create form starts collapsed; below 768px it lives in the modal view instead.
+    {
+        name: 'sites-create-expanded',
+        url: '/sites',
+        scope: 'sites',
+        tab: '[data-site-form-toggle]',
+        devices: ['desktop', 'large-desktop', 'tablet', 'laptop'],
+    },
     { name: 'ssllabs', url: '/ssl-labs', scope: 'ssllabs', extraDevices: TABLE_VIEW_EXTRA_DEVICES },
     // General shows its two cards side by side from 1200px; the laptop context
     // covers the narrowest two-column width.

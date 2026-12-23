@@ -5,7 +5,7 @@
 #
 """Print the agent banner and point the temp variables at the job temp directory.
 
-Second step of the jobs in ci.yml, docker-build.yml and security.yml, after the checkout.
+Second step of the jobs in ci.yml and docker-build.yml, after the checkout.
 """
 
 from __future__ import annotations

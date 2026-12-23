@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/findings.test.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 import test from 'node:test';
@@ -274,6 +275,9 @@ test('summarizeFindings warns when the retention scale and tick labels drift apa
                 edgeTolerance: 2,
                 spacingTolerance: 2,
                 passesAlignment: false,
+                passesUnlimitedGlyph: false,
+                tickCentreDelta: 3.5,
+                passesTickCentring: false,
             },
         },
         diff: { ratio: 0, sizeMismatch: false },
@@ -281,6 +285,8 @@ test('summarizeFindings warns when the retention scale and tick labels drift apa
     });
 
     assert.ok(result.warnings.includes('ssllabsRetentionLayout=4/2/3/3/2/2/2'));
+    assert.ok(result.warnings.includes('ssllabsRetentionUnlimitedGlyph=1'));
+    assert.ok(result.warnings.includes('ssllabsRetentionTickCentring=3.5'));
 });
 
 test('summarizeFindings treats misaligned desktop settings columns as a hard finding', () => {
@@ -796,6 +802,7 @@ test('serializeResultForOutput exposes scheduler and hero metric summary fields'
     assert.equal(output.ssllabsRetentionLayoutEdgeDelta, 2);
     assert.equal(output.ssllabsRetentionLayoutSpacingVariance, 1);
     assert.equal(output.ssllabsRetentionLayoutPass, 1);
+    assert.equal(output.ssllabsRetentionUnlimitedGlyphPass, 1);
     assert.equal(output.dashboardHeroMetricTooTall, 1);
 });
 

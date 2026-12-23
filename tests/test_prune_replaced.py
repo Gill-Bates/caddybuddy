@@ -2,11 +2,13 @@
 #
 # tests/test_prune_replaced.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Replaced-object pruning of tools/prune_replaced.py: never delete what a tag still reaches."""
 
 import http.client
+import json
 from unittest import mock
 
 import prune_replaced as pr
@@ -99,3 +101,68 @@ def test_missing_environment_is_reported_not_raised(monkeypatch, tmp_path, capsy
     monkeypatch.setenv("IMAGE_NAME", "owner/caddybuddy")
     assert pr.main(["prune", str(tmp_path / "f.json")]) == 1
     assert "must be set" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [(404, "", b"{}")],
+        [(200, "", b'{"tags":["1.0.0"]}'), (404, "", b"{}")],
+        [(200, "", b"{}")],
+        [(200, "", b'{"tags":"latest"}')],
+        [(200, "", b'{"tags":[7]}')],
+        [(200, "", b"not-json")],
+        [(200, "", b'{"tags":["latest"]}')] * 2,
+    ],
+)
+def test_incomplete_inventory_never_deletes_a_snapshot_digest(responses):
+    registry = pr.Registry("owner/caddybuddy", "test-token")
+    with (
+        mock.patch.object(registry, "_request", side_effect=responses),
+        mock.patch.object(registry, "delete") as delete,
+    ):
+        with pytest.raises(pr.ToolError):
+            pr.prune(registry, [digest("a")])
+        delete.assert_not_called()
+
+
+@pytest.mark.parametrize("empty", [[], None])
+def test_explicit_empty_inventory_allows_pruning(empty):
+    registry = pr.Registry("owner/caddybuddy", "test-token")
+    with (
+        mock.patch.object(
+            registry,
+            "_request",
+            return_value=(200, "", json.dumps({"tags": empty}).encode()),
+        ),
+        mock.patch.object(registry, "delete", return_value=202) as delete,
+    ):
+        assert pr.prune(registry, [digest("a")]) == ([digest("a")], [])
+        delete.assert_called_once_with(digest("a"))
+
+
+def test_complete_paginated_inventory_preserves_referenced_images():
+    registry = pr.Registry("owner/caddybuddy", "test-token")
+    with (
+        mock.patch.object(
+            registry,
+            "_request",
+            side_effect=[
+                (200, "", b'{"tags":["1.0.0"]}'),
+                (200, "", b'{"tags":["latest"]}'),
+                (200, "", b'{"tags":[]}'),
+            ],
+        ),
+        mock.patch.object(registry, "manifest", return_value=(200, digest("a"), {})),
+        mock.patch.object(registry, "delete") as delete,
+    ):
+        assert pr.prune(registry, [digest("a")]) == ([], [digest("a")])
+        delete.assert_not_called()
+
+
+def test_listed_tag_that_cannot_be_resolved_aborts_pruning():
+    registry = FakeRegistry({"latest": (digest("a"), [])})
+    registry.manifest = lambda reference: (404, "", None)
+    with pytest.raises(pr.ToolError):
+        pr.prune(registry, [digest("a")])
+    assert registry.deleted == []

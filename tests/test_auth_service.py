@@ -2,10 +2,12 @@
 #
 # tests/test_auth_service.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
 
+import base64
 import hmac
 import unittest
 from datetime import UTC, datetime
@@ -14,14 +16,17 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, patch
 
 import bcrypt
+from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
 from app.config.settings import get_settings
 from tests.env_overrides import ModuleEnv, clear_auth_key_caches
+from tests.totp_oracle import totp_code
 
 _ENV = ModuleEnv()
 
 import app.services.auth as auth_module
+from app.dependencies.web import user_session_fingerprint
 from app.services.auth import AuthService, WeakPasswordError
 
 
@@ -149,18 +154,57 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
         counter = 1_234_567
         user = SimpleNamespace(
             otp_enabled=True,
+            mail_pin_enabled=False,
             otp_secret=encrypted_secret,
             otp_recovery_codes=None,
+            otp_last_verified_counter=counter - 1,
         )
 
         with (
-            patch.object(auth_module, "verify_totp", return_value=counter),
+            patch.object(auth_module, "verify_totp", return_value=counter) as verify,
             patch.object(auth_module.user_repository, "consume_otp_counter", new=AsyncMock(return_value=True)) as consume,
         ):
             method = await auth_module.auth_service.verify_otp_factor(SimpleNamespace(), user, "123456")
 
         self.assertEqual(method, "totp")
+        verify.assert_called_once_with(secret, "123456", last_step=counter - 1)
         consume.assert_awaited_once_with(ANY, user, counter)
+
+    async def test_otp_secret_encrypted_by_an_earlier_release_still_verifies(self) -> None:
+        secret = auth_module.generate_totp_secret()
+        earlier_key = hmac.digest(auth_module._password_pepper_bytes(), b"caddybuddy-otp-fernet-v1", sha256)
+        stored_secret = Fernet(base64.urlsafe_b64encode(earlier_key)).encrypt(secret.encode("ascii")).decode("ascii")
+        counter = 1_234_567
+        user = SimpleNamespace(
+            otp_enabled=True,
+            mail_pin_enabled=False,
+            otp_secret=stored_secret,
+            otp_recovery_codes=None,
+            otp_last_verified_counter=None,
+        )
+
+        self.assertEqual(AuthService._decrypt_otp_secret(stored_secret), secret)
+        with (
+            patch("app.utils.otp.time", new=SimpleNamespace(time=lambda: counter * 30 + 1.0)),
+            patch.object(auth_module.user_repository, "consume_otp_counter", new=AsyncMock(return_value=True)),
+        ):
+            method = await auth_module.auth_service.verify_otp_factor(SimpleNamespace(), user, totp_code(secret, counter))
+
+        self.assertEqual(method, "totp")
+
+    async def test_otp_factor_rejects_a_code_when_the_secret_cannot_be_decrypted(self) -> None:
+        user = SimpleNamespace(
+            otp_enabled=True,
+            mail_pin_enabled=False,
+            otp_secret="not-a-fernet-token",
+            otp_recovery_codes=None,
+            otp_last_verified_counter=None,
+        )
+        with patch.object(auth_module.user_repository, "consume_otp_counter", new=AsyncMock()) as consume:
+            method = await auth_module.auth_service.verify_otp_factor(SimpleNamespace(), user, "123456")
+
+        self.assertIsNone(method)
+        consume.assert_not_awaited()
 
     async def test_hmac_digest_uses_password_pepper_when_configured(self) -> None:
         with patch.object(
@@ -189,7 +233,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args):
                 return False
 
-        session = SimpleNamespace(begin_nested=lambda: _Savepoint())
+        session = SimpleNamespace(savepoint=lambda: _Savepoint())
         created_user = SimpleNamespace(id=1)
 
         with (
@@ -215,7 +259,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_ensure_default_admin_rejects_insecure_password(self) -> None:
-        session = SimpleNamespace(begin_nested=lambda: None)
+        session = SimpleNamespace(savepoint=lambda: None)
         for password in ("admin", "change-me", "short"):
             with (
                 self.subTest(password=password),
@@ -234,7 +278,7 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
                 return self
             async def __aexit__(self, *args):
                 return False
-        session = SimpleNamespace(begin_nested=lambda: _Savepoint())
+        session = SimpleNamespace(savepoint=lambda: _Savepoint())
         with (
             patch.object(auth_module.user_repository, "exists_any", new=AsyncMock(return_value=False)),
             patch.object(auth_module.AuthService, "hash_password", new=AsyncMock(return_value="h")) as hash_password,
@@ -247,5 +291,32 @@ class AuthServiceTests(unittest.IsolatedAsyncioTestCase):
                 email="admin@example.com",
             )
         hash_password.assert_awaited_once_with(" Abcdef1! ")
+class StoredSecretTests(unittest.TestCase):
+    def setUp(self) -> None:
+        _ENV.apply()
+        clear_auth_key_caches()
+    def tearDown(self) -> None:
+        get_settings.cache_clear()
+        clear_auth_key_caches()
+    def test_stored_secret_round_trips_and_is_not_stored_in_clear(self) -> None:
+        token = auth_module.encrypt_stored_secret("smtp-pass-ü")
+        self.assertNotIn("smtp-pass", token)
+        self.assertEqual(auth_module.decrypt_stored_secret(token), "smtp-pass-ü")
+    def test_stored_secret_rejects_empty_garbage_and_a_token_of_another_key_domain(self) -> None:
+        self.assertIsNone(auth_module.decrypt_stored_secret(""))
+        self.assertIsNone(auth_module.decrypt_stored_secret("not-a-token"))
+        foreign = auth_module._otp_fernet().encrypt(b"secret").decode("ascii")
+        self.assertIsNone(auth_module.decrypt_stored_secret(foreign))
+    def test_mail_pin_key_is_a_separate_32_byte_key(self) -> None:
+        self.assertEqual(len(auth_module.mail_pin_key()), 32)
+        self.assertNotEqual(auth_module.mail_pin_key(), auth_module._recovery_code_key())
+    def test_session_fingerprint_changes_only_when_mail_pin_is_enabled(self) -> None:
+        user = SimpleNamespace(password_hash="h", otp_secret=None, otp_enabled=False, mail_pin_enabled=False)
+        before = user_session_fingerprint(user)
+        user.mail_pin_enabled = True
+        enabled = user_session_fingerprint(user)
+        self.assertNotEqual(before, enabled)
+        user.mail_pin_enabled = False
+        self.assertEqual(user_session_fingerprint(user), before)
 if __name__ == "__main__":
     unittest.main()

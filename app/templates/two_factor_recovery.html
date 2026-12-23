@@ -11,6 +11,8 @@
             <ul id="recovery-codes" class="list-group font-monospace mb-3" aria-label="Recovery codes" data-ui-lint-dynamic>{% for code in recovery_codes %}<li class="list-group-item">{{ code }}</li>{% endfor %}</ul>
             <div class="d-flex flex-wrap align-items-center gap-2">
                 <button type="button" class="btn btn-outline-secondary" data-copy-source="#recovery-codes" data-copy-status="#recovery-copy-status">Copy all codes</button>
+                <button type="button" class="btn btn-outline-secondary" data-recovery-download>Download codes</button>
+                <button type="button" class="btn btn-outline-secondary" data-recovery-print>Print codes</button>
                 <a class="btn btn-primary" href="{{ request.app.url_path_for('settings_page') }}">I have saved these codes</a>
             </div>
             <div class="form-text" id="recovery-copy-status" role="status"></div>

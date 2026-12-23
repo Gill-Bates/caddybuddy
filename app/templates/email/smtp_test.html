@@ -1,0 +1,8 @@
+{# No context. Keep in sync with smtp_test.txt. #}
+{% extends "_layout.html" %}
+{% block heading %}SMTP settings work{% endblock %}
+{% block preheader %}This is a test message from CaddyBuddy.{% endblock %}
+{% block content %}
+<p style="margin:0 0 16px 0;">This test message confirms that CaddyBuddy can send email with the SMTP settings you entered.</p>
+<p style="margin:0; font-size:13px; color:#5c6773;">No action is needed. You can delete this message.</p>
+{% endblock %}

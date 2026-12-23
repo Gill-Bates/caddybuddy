@@ -1,74 +1,35 @@
-<p align="center">
-	<img src="https://github.com/Gill-Bates/caddybuddy/raw/main/app/static/img/caddybuddy_1c.svg" width="380" alt="CaddyBuddy logo">
-</p>
+![CaddyBuddy logo](https://raw.githubusercontent.com/Gill-Bates/caddybuddy/main/app/static/img/caddybuddy_1c.svg)
 
-<p align="center">
-	<a href="https://github.com/Gill-Bates/caddybuddy/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/caddybuddy?logo=github&logoColor=white" alt="GitHub Release"></a>
-	<a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/docker/pulls/giiibates/caddybuddy?logo=docker&logoColor=white" alt="Docker Pulls"></a>
-	<a href="https://hub.docker.com/r/giiibates/caddybuddy"><img src="https://img.shields.io/docker/image-size/giiibates/caddybuddy?logo=docker&logoColor=white" alt="Docker Image Size"></a>
-	<br>
-	<a href="https://github.com/Gill-Bates/caddybuddy/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
-	<img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Platform">
-</p>
+# CaddyBuddy in Docker
 
-CaddyBuddy is a lightweight web UI for managing a single Caddy installation.
+Web interface for managing a single Caddy installation, built for `linux/amd64` and `linux/arm64`. Create and deploy sites, edit and validate the Caddyfile, watch certificates and run scheduled SSL Labs assessments. Sign-in supports passwords, passkeys, TOTP and email codes configured in Settings.
 
-It provides a dashboard, site management with a per-site maintenance mode, a Caddyfile editor, certificate monitoring and renewal, SSL Labs assessments with weekly or monthly scheduling, onboarding, and secure defaults in one compact container image. Authentication combines CSRF protection, invisible anti-bot checks, rate limiting, optional passkey (WebAuthn) sign-in, and optional TOTP two-factor authentication.
+> **Security:** Publish the port on `127.0.0.1` and keep the Caddy Admin API on a private network. A port without a host address is reachable from the whole network.
 
-## Screenshots
+## Get started
 
-<p align="center">
-  <img src="https://github.com/Gill-Bates/caddybuddy/raw/main/.github/img/screen_1.jpeg" alt="Sign In" width="80%" style="border-radius: 6px; margin-bottom: 16px;">
-</p>
-<p align="center">
-  <img src="https://github.com/Gill-Bates/caddybuddy/raw/main/.github/img/screen_2.jpeg" alt="Dashboard" width="80%" style="border-radius: 6px; margin-bottom: 16px;">
-</p>
-<p align="center">
-  <img src="https://github.com/Gill-Bates/caddybuddy/raw/main/.github/img/screen_3.jpeg" alt="SSL Labs rank history" width="80%" style="border-radius: 6px;">
-</p>
+Follow the [Quick Start](https://gill-bates.github.io/caddybuddy/getting-started/quick-start/): it generates `SECRET_KEY` (CaddyBuddy refuses to start without it), mounts your Caddyfile, the certificate storage and `/app/data` and starts the container. The Caddyfile and the certificate directory must exist before the first start.
 
-## Image
+The web interface is then available at `http://127.0.0.1:8000`. Create the admin account in the browser on the first visit.
 
-```bash
-docker pull giiibates/caddybuddy:latest
-```
+## Tags
 
-Supported platforms:
+| Tag | Use it for |
+| --- | --- |
+| `latest` | Following the newest CaddyBuddy release |
+| `<version>`, for example `1.6.2` | The newest release only: older version tags are removed after each stable release |
 
-- `linux/amd64`
-- `linux/arm64`
+## Links
 
-## Quick Start
+- [Documentation: configuration, reverse proxies, security and troubleshooting](https://gill-bates.github.io/caddybuddy/)
+- [Docker Compose file](https://github.com/Gill-Bates/caddybuddy/blob/main/docker/docker-compose.yaml)
+- [Releases](https://github.com/Gill-Bates/caddybuddy/releases)
+- [Source repository](https://github.com/Gill-Bates/caddybuddy)
 
-Generate a strong application secret:
+## License
 
-```bash
-export CB_SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
-```
+CaddyBuddy is released under the [Mozilla Public License 2.0](https://github.com/Gill-Bates/caddybuddy/blob/main/LICENSE).
 
-Generate this secret once and save it securely for future starts. Reuse the same value with the existing data directory: by default it also protects password hashes and TOTP secrets, so changing it can prevent existing users from signing in.
+The image also contains proprietary `gillbates-*` libraries as compiled modules. Their Gill-Bates Proprietary Non-Commercial Software License permits personal, non-commercial use as part of this image; commercial use needs prior written permission. Each package's license ships in its `*.dist-info/licenses` directory.
 
-Then start CaddyBuddy with the example Compose file from the repository:
-
-```bash
-docker compose -f docker/docker-compose.yaml up -d
-```
-
-The container expects access to your Caddy Admin API, a persistent data directory,
-and Caddy's certificate storage mounted at `/var/lib/caddy/.local/share/caddy`
-for certificate inspection and renewal. Without a configured Caddy control mode,
-CaddyBuddy can request a reload through the Admin API; a full forced renewal or
-repair may still require runtime control.
-
-## Documentation
-
-- Documentation: https://gill-bates.github.io/caddybuddy/
-- GitHub: https://github.com/Gill-Bates/caddybuddy
-- Releases: https://github.com/Gill-Bates/caddybuddy/releases
-
-<br>
-<p align="center">
-  <a href="https://www.buymeacoffee.com/tnsteinerx">
-    <img src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20beer&emoji=%F0%9F%8D%BA&slug=tnsteinerx&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff" alt="Buy Me A Coffee">
-  </a>
-</p>
+[![Buy Me A Beer](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20beer&emoji=%F0%9F%8D%BA&slug=tnsteinerx&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://www.buymeacoffee.com/tnsteinerx)

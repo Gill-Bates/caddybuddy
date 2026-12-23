@@ -2,7 +2,9 @@
 #
 # tests/totp_oracle.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
+
 """Independent RFC 6238 oracle (SHA1, 6 digits, 30 s); must not import ``app.utils.otp``."""
 from __future__ import annotations
 

@@ -2,6 +2,7 @@
 #
 # tests/test_docker_workflow.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -133,20 +134,26 @@ def test_the_index_is_assembled_from_digest_files_and_verified_before_any_tag_mo
 def test_no_workflow_run_body_interpolates_expressions() -> None:
     import re
 
-    for name in ("docker-build.yml", "security.yml"):
-        text = Path(f".github/workflows/{name}").read_text(encoding="utf-8")
-        for body in re.findall(r"\n\s+run: (?:\|\n((?:\s{10,}.*\n)+)|(.*)\n)", text):
-            assert "${{" not in "".join(body), name
+    name = "docker-build.yml"
+    text = Path(f".github/workflows/{name}").read_text(encoding="utf-8")
+    for body in re.findall(r"\n\s+run: (?:\|\n((?:\s{10,}.*\n)+)|(.*)\n)", text):
+        assert "${{" not in "".join(body), name
 
 
-def test_the_rescan_reads_the_published_digests_with_the_unfiltered_policy() -> None:
-    rescan = Path(".github/workflows/security.yml").read_text(encoding="utf-8")
-    assert "tools/release_publish.py resolve" in rescan
-    assert "matrix.digest" in rescan
-    assert "TRIVY_IGNOREFILE: /dev/null" in rescan
-    for filtered in ("severity:", "ignore-unfixed", "trivyignores", "exit-code"):
-        assert filtered not in rescan
-    build = Path(".github/workflows/docker-build.yml").read_text(encoding="utf-8")
-    pin = "aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25"
-    assert pin in rescan
-    assert pin in build
+def test_ci_gate_runs_the_standalone_node_tests() -> None:
+    gate = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    node_job = gate.split("\n  node-tests:\n", 1)[1].split("\n  wheels:\n", 1)[0]
+    assert "needs:" not in node_job.split("steps:", 1)[0]
+    assert "run: node --test tests/*.mjs" in node_job
+
+
+def test_ci_supersedes_only_branch_and_pull_request_runs() -> None:
+    gate = Path(".github/workflows/ci.yml").read_text(encoding="utf-8")
+    concurrency = gate.split("\nconcurrency:\n", 1)[1].split("\njobs:\n", 1)[0]
+    superseding = (
+        "github.event_name == 'pull_request' || "
+        "(github.event_name == 'push' && github.ref_type == 'branch')"
+    )
+    assert "ci-source-${{ github.workflow }}-${{ github.event_name }}-" in concurrency
+    assert f"({superseding}) && github.ref || github.run_id" in concurrency
+    assert f"cancel-in-progress: ${{{{ {superseding} }}}}" in concurrency

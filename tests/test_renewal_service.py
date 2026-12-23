@@ -2,6 +2,7 @@
 #
 # tests/test_renewal_service.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -16,7 +17,7 @@ from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
     {
-        "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
+        "SECRET_KEY": "unit-test-secret-key-for-testing",
     }
 )
 
@@ -116,7 +117,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service._with_control_timeout(_hung_operation(), "Caddy restart")
 
     async def test_execute_progress_callback(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -138,7 +139,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             execute_mock.assert_called_once_with(["test.com"], progress_mock)
 
     async def test_execute_reports_lock_contention_but_propagates_unrelated_runtime_errors(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -170,7 +171,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.service.execute(site, plan)
 
     async def test_execute_progress_callback_failure_is_non_fatal(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -199,7 +200,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         progress_mock.assert_awaited()
 
     async def test_execute_rejects_stale_plan(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -229,7 +230,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         lock_mock.assert_not_called()
 
     async def test_execute_uses_plan_scope_for_locking(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="restart_repair",
             reason="local_artifact_missing",
@@ -252,7 +253,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lock_mock.call_args.args[1], "shared-cert.example.com")
 
     async def test_build_plan_limits_wait_domains_and_uses_artifact_scope(self) -> None:
-        site = Site(domain="primary.example.com, secondary.example.com", enabled=True)
+        site = Site(site_name="site", domain="primary.example.com, secondary.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -270,7 +271,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.wait_domains, ("primary.example.com", "secondary.example.com"))
 
     async def test_build_plan_uses_restart_repair_for_incomplete_local_artifacts(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -288,8 +289,22 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.scope_name, "shared-cert.example.com")
         self.assertEqual(plan.wait_domains, ("mail.example.com",))
 
+    async def test_build_plan_refuses_restart_repair_when_storage_is_unreadable(self) -> None:
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
+        cert_info = CertificateInfo(
+            exists=True,
+            valid=True,
+            status="valid",
+            source="remote",
+            diagnostics=("storage_unavailable",),
+        )
+
+        plan = await self.service._evaluate_renewal_capability(site, cert_info=cert_info, fetch_if_missing=False)
+
+        self.assertEqual(plan.mode, "storage_unavailable")
+
     async def test_build_plan_fetches_certificate_info_when_missing(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -310,7 +325,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.scope_name, "mail.example.com")
 
     async def test_build_plan_downgrades_forced_purge_to_api_reload_without_control_mode(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -332,7 +347,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan.wait_domains, ("mail.example.com",))
 
     async def test_build_plan_keeps_artifact_purge_with_control_mode(self) -> None:
-        site = Site(domain="mail.example.com", enabled=True)
+        site = Site(site_name="site", domain="mail.example.com", upstream_url="http://127.0.0.1", enabled=True)
         cert_info = CertificateInfo(
             exists=True,
             valid=True,
@@ -421,7 +436,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         supervisor.restart.assert_not_awaited()
 
     async def test_execute_api_reload_renewal_uses_admin_api_without_filesystem(self) -> None:
-        site = Site(domain="grafana.example.com", enabled=True)
+        site = Site(site_name="site", domain="grafana.example.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="api_reload",
             reason="control_mode_disabled",
@@ -459,7 +474,7 @@ class RenewalServiceTests(unittest.IsolatedAsyncioTestCase):
         supervisor_mock.assert_not_awaited()
 
     async def test_execute_acquisition_sync_does_not_require_supervisor(self) -> None:
-        site = Site(domain="test.com", enabled=True)
+        site = Site(site_name="test.com", domain="test.com", upstream_url="http://127.0.0.1", enabled=True)
         plan = CertificateRenewalCapability(
             mode="acquisition_sync",
             reason="local_artifact_missing",

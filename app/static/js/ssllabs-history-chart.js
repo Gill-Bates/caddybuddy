@@ -1,6 +1,7 @@
 //
 // app/static/js/ssllabs-history-chart.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // Dashboard SSL Labs history: one stacked grade bar per week plus an "A+ %" line; domains

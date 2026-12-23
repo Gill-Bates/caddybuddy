@@ -2,6 +2,7 @@
 #
 # tests/test_release_newest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Version comparison, Docker Hub paging and tag cleanup of tools/release_newest.py."""
@@ -356,36 +357,6 @@ def test_check_rejects_bad_input(capsys):
     assert rn.main(["check", "--version", "latest"]) == 1
     assert rn.main(["check", "--version", "1.0.0", "--repo", "../x"]) == 1
     assert capsys.readouterr().out == ""
-
-
-@pytest.mark.parametrize(
-    ("tags", "expected"),
-    [
-        (["1.9.0", "1.10.0", "1.10.1-rc.1", "latest"], "1.10.0"),
-        (["1.6.2", "1.6.2-amd64", "candidate-1.7.0-1-1", "1.7.0-rc.1"], "1.6.2"),
-    ],
-)
-def test_newest_stable_skips_prereleases_and_build_tags(tags, expected):
-    assert rn.newest_stable(tags) == expected
-
-
-@pytest.mark.parametrize("tags", [[], ["latest", "1.6.2-rc.1", "1.6.2-amd64"]])
-def test_newest_stable_fails_without_a_stable_tag(tags):
-    with pytest.raises(rn.ToolError):
-        rn.newest_stable(tags)
-
-
-def test_latest_prints_data_and_fails_cleanly(monkeypatch, capsys):
-    monkeypatch.setattr(rn, "list_tags", lambda repo: ["1.5.0", "1.6.0-rc.1"])
-    assert rn.main(["latest"]) == 0
-    assert capsys.readouterr().out.splitlines() == [
-        "version=1.5.0",
-        "published_tags=2",
-    ]
-    monkeypatch.setattr(rn, "list_tags", lambda repo: ["1.6.0-rc.1"])
-    assert rn.main(["latest"]) == 1
-    assert capsys.readouterr().out == ""
-    assert rn.main(["latest", "--repo", "../x"]) == 1
 
 
 @pytest.mark.parametrize(

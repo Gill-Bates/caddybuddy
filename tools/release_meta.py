@@ -2,10 +2,11 @@
 #
 # tools/release_meta.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Resolve the release build plan and validate the build metadata.
-`plan` turns the dispatch inputs into the platform matrix and the publish decisions;
+`plan` prints the matrix and publish decisions, optionally narrowed by *_INPUT variables;
 `metadata` checks version, tag and main ancestry before anything is built or pushed.
 """
 
@@ -27,7 +28,7 @@ __author__ = "Gill-Bates"
 SCRIPT = Path(__file__).resolve()
 HELP_URL = f"{REPO_URL}/blob/main/tools/{SCRIPT.name}"
 ALL_PLATFORMS = (
-    {"arch": "amd64", "runner": "ubuntu-latest", "platform": "linux/amd64"},
+    {"arch": "amd64", "runner": "ubuntu-26.04", "platform": "linux/amd64"},
     {"arch": "arm64", "runner": "ubuntu-26.04-arm", "platform": "linux/arm64"},
 )
 GIT_TIMEOUT_SECONDS = 120
@@ -157,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(__doc__ or "").strip().splitlines()[0]
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("plan", help="Resolve matrix and publish decisions from the inputs.")
+    sub.add_parser("plan", help="Resolve matrix and publish decisions.")
     meta = sub.add_parser("metadata", help="Validate version, tag and ancestry.")
     meta.add_argument("--pyproject", default="pyproject.toml", type=Path)
     return parser

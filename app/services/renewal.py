@@ -2,6 +2,7 @@
 #
 # app/services/renewal.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -13,9 +14,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config.settings import get_settings
+from app.database.session import DbSession
 from app.models.entities import Site
 from app.services.caddy import CaddyAdminClient, CaddyServiceError, caddy_service
 from app.services.certificates import (
@@ -67,7 +67,7 @@ def renewal_file_lock(lock_dir: Path, scope: str):
 
 
 class CertificateRenewalService:
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: DbSession):
         self.session = session
         self.settings = get_settings()
 
@@ -152,7 +152,8 @@ class CertificateRenewalService:
                 wait_domains=domains,
             )
 
-        if cert_info.status == "storage_unavailable":
+        # A restart cannot make unreadable storage readable.
+        if cert_info.status == "storage_unavailable" or "storage_unavailable" in cert_info.diagnostics:
             return CertificateRenewalCapability(
                 mode="storage_unavailable",
                 reason="storage_unreadable",
@@ -490,7 +491,8 @@ class CertificateRenewalService:
         while asyncio.get_running_loop().time() - start < timeout:
             certs, storage_error = await asyncio.to_thread(scan_certificate_storage, self.settings.caddy_certificates_path)
             saw_storage_error = saw_storage_error or storage_error
-            if not storage_error and all(
+            # An unreadable entry of another site must not fail these domains.
+            if all(
                 (info := find_certificate_for_domain(certs, domain)) is not None
                 and info.local_artifact_complete
                 for domain in domains

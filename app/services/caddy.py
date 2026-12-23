@@ -2,6 +2,7 @@
 #
 # app/services/caddy.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -13,8 +14,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
-from gillbates_caddy_client import AdaptResult, CaddyAdminError
-from gillbates_caddy_client import CaddyAdminClient as _AdminClient
+from gillbates_caddy2_client import AdaptResult, CaddyAdminError
+from gillbates_caddy2_client import CaddyAdminClient as _AdminClient
 
 from app.config.settings import get_settings
 from app.services.certificates import is_caddy_issuer_name
@@ -238,7 +239,7 @@ class CaddyService:
                 logger.warning(
                     "No accessible certificate storage roots found for domain '%s'. "
                     "Configured path: %s. If running in Docker, mount the Caddy "
-                    "certificate storage into the container and set CB_CADDY_CERTIFICATES_PATH.",
+                    "certificate storage into the container and set CADDY_CERTIFICATES_PATH.",
                     normalized_scope_name,
                     cert_root,
                 )

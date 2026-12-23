@@ -2,16 +2,17 @@
 #
 # app/repositories/app_settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as postgres_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.ext.asyncio import AsyncSession
+import sqlite3
 
 from app.config.settings import DEFAULT_CADDY_ADMIN_URL, DEFAULT_CADDYFILE_PATH
+from app.database.queries import fetch_one, select_columns
+from app.database.session import DbSession
+from app.models.base import encode_datetime, utc_now
 from app.models.entities import AppSetting
 
 DEFAULTS: dict[str, str] = {
@@ -24,6 +25,16 @@ DEFAULTS: dict[str, str] = {
     "rate_limit_enabled": "true",
     "ssllabs_email": "",
     "ssllabs_history_retention_days": "0",
+    "mail_pin_mode": "off",
+    "smtp_host": "",
+    "smtp_port": "587",
+    "smtp_security": "starttls",
+    "smtp_verify_certificate": "true",
+    "smtp_username": "",
+    "smtp_password": "",
+    "smtp_sender_address": "",
+    "smtp_sender_name": "CaddyBuddy",
+    "smtp_test_fingerprint": "",
 }
 
 
@@ -34,56 +45,51 @@ def _validate_setting_key(key: str) -> str:
     return normalized
 
 
-def _upsert_app_setting(key: str, value: str, dialect_name: str):
-    if dialect_name == "postgresql":
-        stmt = postgres_insert(AppSetting)
-    else:
-        stmt = sqlite_insert(AppSetting)
-    return stmt.values(key=key, value=value).on_conflict_do_update(
-        index_elements=[AppSetting.key],
-        set_={"value": value},
+_APP_SETTING_COLUMNS = select_columns(AppSetting)
+
+
+def _upsert_app_setting(connection: sqlite3.Connection, key: str, value: str) -> AppSetting:
+    now = encode_datetime(utc_now())
+    connection.execute(
+        "INSERT INTO app_settings (\"key\", value, created_at, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (\"key\") DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (key, value, now, now),
     )
+    setting = fetch_one(connection, AppSetting, f'SELECT {_APP_SETTING_COLUMNS} FROM app_settings WHERE "key" = ?', (key,))
+    assert setting is not None
+    return setting
+
+
+def _delete_app_setting(connection: sqlite3.Connection, key: str) -> bool:
+    return connection.execute('DELETE FROM app_settings WHERE "key" = ?', (key,)).rowcount > 0
 
 
 class AppSettingsRepository:
-    async def get(self, session: AsyncSession, key: str) -> str:
+    async def get(self, session: DbSession, key: str) -> str:
         """Get a setting value, returning default if not set."""
         normalized_key = _validate_setting_key(key)
-        result = await session.execute(
-            select(AppSetting.value).where(AppSetting.key == normalized_key)
+        rows = await session.read(
+            lambda connection: connection.execute(
+                'SELECT value FROM app_settings WHERE "key" = ?', (normalized_key,)
+            ).fetchone()
         )
-        value = result.scalar_one_or_none()
-        return value if value is not None else DEFAULTS[normalized_key]
+        return rows[0] if rows is not None else DEFAULTS[normalized_key]
 
-    async def get_all(self, session: AsyncSession) -> dict[str, str]:
+    async def get_all(self, session: DbSession) -> dict[str, str]:
         """Get all settings as a dict, with defaults for missing keys."""
-        result = await session.execute(select(AppSetting.key, AppSetting.value))
-        stored = {row.key: row.value for row in result.all() if row.key in DEFAULTS}
+        rows = await session.read(
+            lambda connection: connection.execute('SELECT "key", value FROM app_settings').fetchall()
+        )
+        stored = {row[0]: row[1] for row in rows if row[0] in DEFAULTS}
         return {**DEFAULTS, **stored}
 
-    async def set(self, session: AsyncSession, key: str, value: str) -> AppSetting:
+    async def set(self, session: DbSession, key: str, value: str) -> AppSetting:
         """Set a setting value, creating or updating as needed."""
-        normalized_key = _validate_setting_key(key)
-        dialect_name = session.get_bind().dialect.name
-        await session.execute(_upsert_app_setting(normalized_key, value, dialect_name))
-        await session.flush()
-        result = await session.execute(
-            select(AppSetting).where(AppSetting.key == normalized_key)
-        )
-        return result.scalar_one()
+        return await session.write(_upsert_app_setting, _validate_setting_key(key), value)
 
-    async def delete(self, session: AsyncSession, key: str) -> bool:
+    async def delete(self, session: DbSession, key: str) -> bool:
         """Delete a setting, reverting to default. Returns True if existed."""
-        normalized_key = _validate_setting_key(key)
-        result = await session.execute(
-            select(AppSetting).where(AppSetting.key == normalized_key)
-        )
-        setting = result.scalar_one_or_none()
-        if setting:
-            await session.delete(setting)
-            await session.flush()
-            return True
-        return False
+        return await session.write(_delete_app_setting, _validate_setting_key(key))
 
 
 app_settings_repository = AppSettingsRepository()

@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-15 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # docker
 
@@ -19,9 +19,10 @@ Container image definition and runtime bootstrap for deploying CaddyBuddy.
 
 ### Working In This Directory
 - Check `../CHANGELOG.md` and recent commits before changing the image build or security posture.
-- `entrypoint.sh` intentionally starts as root only to fix permissions on the mounted `data/` volume and Caddyfile, then execs as UID/GID 1000 — do not have the app itself run as root.
+- `entrypoint.sh` starts as root to repair data ownership and certificate ACLs, checks Caddyfile access without changing its permissions, then execs as UID/GID 1000 through `gosu`. Do not run the app as root.
 - Certificate ACLs (`entrypoint.sh`): the default ACL sets `mask::rwx`, but a later `chmod` on a directory rewrites its ACL mask and can silently narrow the `rx` grant of the app user; check with `getfacl` when certificates become unreadable.
 - Keep the final image free of build-only tooling. The `builder` installs the hashed `uv export` of `uv.lock` and the private wheels (named build context `wheels`, from `Dockerfile.wheels`) into a venv, runs `pip check`, removes `pip`, and the venv is copied into the runtime stage. uv, git, compilers and tokens never reach it. Follow `../AGENTS.md` when changing dependency resolution or the release build.
+- The Compose capability list supports root bootstrap, not permanent application privilege. Keep `no-new-privileges`, loopback port binding and explicit mounts; the image health check probes `/api/v1/health` as UID 1000 and does not prove Caddy readiness.
 
 ### Testing Requirements
 - See `../tests/test_dockerfile.py`, `../tests/test_docker_workflow.py`, `../tests/test_private_wheels.py`, and `../tests/test_entrypoint.py` — these assert on Dockerfile/entrypoint content and structure without requiring an actual Docker build.

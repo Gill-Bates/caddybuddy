@@ -1,3 +1,16 @@
+## [1.6.3] - 2026-12-23
+
+- `New` Email PIN: an optional six-digit code by email, either as second factor instead of the authenticator app or to sign in without a password. Set up SMTP and choose the mode under **Settings → Email**.
+- `New` **Breaking:** `DATABASE_URL` must start with `sqlite:///` (change `sqlite+aiosqlite:///` if you set it yourself), and SQLite 3.46.1 or newer is required (included in the Docker image).
+- `New` **Breaking:** `CB_SECRET_KEY` is now `SECRET_KEY` and `CB_CADDY_CERTIFICATES_PATH` is now `CADDY_CERTIFICATES_PATH`; rename them in your shell, `docker/.env`, and Compose file. Keep the secret value.
+- `New` Log lines, including the access log, use a new single-line format; warnings and errors go to stderr.
+- `Security` The Caddy Admin API address must be a loopback or private network address.
+- `Security` Recovery codes issued before 1.6.3 stop working in 1.7.0. Before you upgrade to it, turn two-factor authentication off and on again under **Settings → Security**.
+
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [1.6.2] - 2026-12-18
 - `New` Per-site maintenance mode: stop and start a site from the **All Sites** list. A stopped site keeps its domains and certificates in Caddy but answers every request with HTTP 503 and a maintenance page. The page is edited with a rich-text editor under Settings → General (sanitized to headings, paragraphs, lists, links, and basic text styles) and can be previewed before saving. On screens of 1200px and up, Global Settings and the Maintenance Page appear side by side.
 - `New` The **All Sites** list can be filtered by state (running, stopped, disabled), and disabled action buttons explain why they are unavailable.
@@ -19,8 +32,6 @@
 - `Security` Form bodies above 2 MiB are rejected with HTTP 413. The Caddy Admin API client no longer follows redirects, upstream URLs reject control characters, embedded credentials and invalid ports, and a damaged session cookie signs the user out instead of failing the request.
 - `Security` Log tracebacks redact sensitive query parameters.
 - `Security` Release images are built from hash-locked dependencies and a once-built set of private wheels, scanned with a complete Trivy report before they are pushed, and published per platform digest with an attestation. Pending Debian security updates are applied in every build stage.
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [1.6.1] - 2026-09-17
 

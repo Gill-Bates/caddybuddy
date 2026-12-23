@@ -2,6 +2,7 @@
 #
 # tools/prune_replaced.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Delete the Docker Hub objects a release run replaced.
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ci_output import REPO_URL, log, print_header
-from release_newest import REPO_RE, ToolError
+from release_newest import REPO_RE, TAG_RE, ToolError
 
 __author__ = "Gill-Bates"
 SCRIPT = Path(__file__).resolve()
@@ -77,13 +78,25 @@ class Registry:
         for _ in range(MAX_PAGES):
             suffix = f"&last={urllib.parse.quote(last)}" if last else ""
             status, _, body = self._request("GET", f"tags/list?n=100{suffix}")
-            if status == 404:
-                return tags
             if status != 200:
                 raise ToolError(f"listing tags failed: HTTP {status}")
-            page = json.loads(body).get("tags") or []
+            try:
+                payload = json.loads(body)
+            except ValueError as exc:
+                raise ToolError("listing tags returned invalid JSON") from exc
+            if not isinstance(payload, dict) or "tags" not in payload:
+                raise ToolError("listing tags returned no tag list")
+            page = payload["tags"]
+            if page is None:
+                page = []
+            if not isinstance(page, list) or any(
+                not isinstance(tag, str) or not TAG_RE.fullmatch(tag) for tag in page
+            ):
+                raise ToolError("listing tags returned an invalid tag list")
             if not page:
                 return tags
+            if page != sorted(set(page)) or (last and page[0] <= last):
+                raise ToolError("listing tags did not advance in lexical order")
             tags += page
             last = page[-1]
         raise ToolError(f"More than {MAX_PAGES} tag pages; refusing to continue")
@@ -103,8 +116,6 @@ def reachable(registry: Any) -> list[str]:
     found: dict[str, None] = {}
     for tag in registry.list_tags():
         status, digest, body = registry.manifest(tag)
-        if status == 404:
-            continue
         if status != 200 or not DIGEST_RE.fullmatch(digest):
             raise ToolError(f"cannot read tag {tag}: HTTP {status}")
         found[digest] = None

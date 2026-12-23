@@ -2,6 +2,7 @@
 #
 # tests/test_smoke_image.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Expectations of tools/smoke_image.py."""

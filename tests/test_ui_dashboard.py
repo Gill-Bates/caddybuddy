@@ -2,6 +2,7 @@
 #
 # tests/test_ui_dashboard.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -130,7 +131,10 @@ class UIDashboardTests(unittest.TestCase):
         self.assertIn('/static/vendor/chartjs/chart.umd.min.js', response.text)
         self.assertIn('/static/js/ssllabs-history-chart.js', response.text)
         self.assertIn('class="metric-grid"', response.text)
-        self.assertEqual(response.text.count('<article class="metric-card hero-metric'), 3)
+        self.assertEqual(response.text.count('<a class="metric-card hero-metric'), 3)
+        self.assertNotIn('aria-label="Domains: manage sites"', response.text)
+        self.assertNotIn('aria-label="Valid certificates: view sites"', response.text)
+        self.assertNotIn('aria-label="Expired certificates: view sites"', response.text)
         self.assertEqual(response.text.count('class="hero-metric__icon" aria-hidden="true"'), 3)
         self.assertIn(">10<", response.text)  # enabled_domain_count
         self.assertIn("/12</span>", response.text)  # total domain_count

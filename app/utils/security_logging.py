@@ -2,6 +2,7 @@
 #
 # app/utils/security_logging.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Stable, injection-safe security events for external log consumers."""
@@ -18,6 +19,7 @@ from fastapi import Request
 AuthenticationFailureReason = Literal[
     "anti_bot_rejected",
     "invalid_credentials",
+    "invalid_mail_pin",
     "invalid_otp",
     "password_too_long",
     "rate_limited",

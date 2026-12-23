@@ -2,6 +2,7 @@
 #
 # tests/test_ssllabs_service.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -16,9 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx2
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.models.base import Base
 from app.models.entities import Site, SslLabsRankHistory, SslLabsScan, SslLabsTarget
 from app.repositories.ssllabs import (
     ACTIVE_SCAN_STALE_AFTER,
@@ -41,6 +40,7 @@ from app.services.ssllabs import (
     resolve_history_range,
 )
 from app.utils.ssllabs import (
+    extract_endpoint_details,
     grade_to_rank,
     next_schedule_time,
     parse_ssllabs_schedule_control,
@@ -48,6 +48,7 @@ from app.utils.ssllabs import (
     status_badge_class,
     validate_ssllabs_host,
 )
+from tests.db_support import add_rows, create_test_session_factory
 
 
 class SslLabsClientTests(unittest.IsolatedAsyncioTestCase):
@@ -396,6 +397,15 @@ class SslLabsHostValidationTests(unittest.TestCase):
 
     def test_status_badge_class_prefers_failure_status_over_stale_grade(self) -> None:
         self.assertEqual(status_badge_class("failed", "A+"), "status-pill--offline")
+        self.assertEqual(status_badge_class(" ready ", " A+ "), "status-pill--online")
+
+    def test_extract_endpoint_details_ignores_non_string_fields(self) -> None:
+        details = extract_endpoint_details(
+            {"endpoints": [{"ipAddress": None, "grade": None, "gradeTrustIgnored": "B", "statusMessage": 5}]}
+        )
+        self.assertEqual(details[0]["ip"], "")
+        self.assertEqual(details[0]["grade"], "B")
+        self.assertEqual(details[0]["status"], "")
 
     def test_schedule_control_accepts_monthly(self) -> None:
         self.assertEqual(parse_ssllabs_schedule_control("monthly"), "monthly")
@@ -405,17 +415,10 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "ssllabs.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def test_rank_history_record_list_and_prune(self) -> None:
@@ -459,12 +462,10 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
 
             stale_scan = SslLabsScan(
                 target_id=target.id,
@@ -474,7 +475,7 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 started_at=now - ACTIVE_SCAN_STALE_AFTER - ACTIVE_SCAN_STALE_AFTER,
                 next_poll_at=now - ACTIVE_SCAN_STALE_AFTER - ACTIVE_SCAN_STALE_AFTER,
             )
-            session.add(stale_scan)
+            await add_rows(session, stale_scan)
             await session.commit()
 
         async with self.session_factory() as session:
@@ -487,12 +488,10 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
 
             active_scan = SslLabsScan(
                 target_id=target.id,
@@ -501,7 +500,7 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 status="queued",
                 started_at=now,
             )
-            session.add(active_scan)
+            await add_rows(session, active_scan)
             await session.commit()
 
         async with self.session_factory() as session:
@@ -522,14 +521,12 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
 
-            session.add(
+            await add_rows(session, 
                 SslLabsScan(
                     target_id=target.id,
                     site_id=site.id,
@@ -554,11 +551,9 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
         stale_started_at = now - ACTIVE_SCAN_STALE_AFTER - timedelta(minutes=1)
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
             stale = SslLabsScan(
                 target_id=target.id,
                 site_id=site.id,
@@ -566,7 +561,7 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 status="in_progress",
                 started_at=stale_started_at,
             )
-            session.add(stale)
+            await add_rows(session, stale)
             await session.commit()
         async with self.session_factory() as session:
             persisted_target = await ssllabs_repository.get_target_by_id(session, target.id)
@@ -581,12 +576,10 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
         now = datetime(2026, 5, 27, 12, 0, tzinfo=UTC)
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
-            session.add(
+            await add_rows(session, target)
+            await add_rows(session, 
                 SslLabsScan(target_id=target.id, site_id=site.id, host=target.host, status="queued", started_at=now)
             )
             await session.commit()
@@ -622,8 +615,7 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
                 caddy_directives="reverse_proxy localhost:8080",
                 enabled=False,
             )
-            session.add_all([https_site, http_only_site, disabled_site])
-            await session.flush()
+            await add_rows(session, *[https_site, http_only_site, disabled_site])
 
             synced = await ssllabs_repository.sync_targets(session, [https_site, http_only_site, disabled_site])
             await session.commit()
@@ -635,14 +627,12 @@ class SslLabsRepositoryTests(unittest.IsolatedAsyncioTestCase):
 
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
 
-            session.add(
+            await add_rows(session, 
                 SslLabsScan(
                     target_id=target.id,
                     site_id=site.id,
@@ -706,30 +696,21 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "ssllabs-service.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
         self.service = SslLabsService()
 
     async def asyncTearDown(self) -> None:
         await self.service.shutdown()
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def _create_scan_state(self) -> tuple[int, int]:
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com", schedule_frequency="weekly")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
 
             scan = SslLabsScan(
                 target_id=target.id,
@@ -737,7 +718,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
                 host=target.host,
                 status="queued",
             )
-            session.add(scan)
+            await add_rows(session, scan)
             await session.commit()
             return target.id, scan.id
 
@@ -764,13 +745,11 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
     async def _create_schedule_target(self, *, completed_at: datetime | None) -> int:
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
-            await session.flush()
+            await add_rows(session, target)
             if completed_at is not None:
-                session.add(
+                await add_rows(session, 
                     SslLabsScan(
                         target_id=target.id,
                         site_id=site.id,
@@ -800,7 +779,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, SslLabsScheduleUpdateResult(auto_scan_queued=True))
         request_scan.assert_awaited_once_with(target_id=target_id, force_new=False)
         async with self.session_factory() as session:
-            target = await session.get(SslLabsTarget, target_id)
+            target = await ssllabs_repository.get_target_by_id(session, target_id)
         self.assertEqual(target.schedule_frequency, "weekly")
         self.assertIsNotNone(target.next_scheduled_at)
 
@@ -831,7 +810,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, SslLabsScheduleUpdateResult(auto_scan_failed=True))
         async with self.session_factory() as session:
-            target = await session.get(SslLabsTarget, target_id)
+            target = await ssllabs_repository.get_target_by_id(session, target_id)
         self.assertEqual(target.schedule_frequency, "weekly")
 
     async def test_update_schedule_disable_never_queues_scan(self) -> None:
@@ -843,7 +822,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, SslLabsScheduleUpdateResult())
         request_scan.assert_not_awaited()
         async with self.session_factory() as session:
-            target = await session.get(SslLabsTarget, target_id)
+            target = await ssllabs_repository.get_target_by_id(session, target_id)
         self.assertIsNone(target.schedule_frequency)
         self.assertIsNone(target.next_scheduled_at)
 
@@ -912,7 +891,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prune_rank_history_honors_retention(self) -> None:
         async with self.session_factory() as session:
-            session.add_all([
+            await add_rows(session, *[
                 SslLabsRankHistory(host="a.example.com", grade="A+", rank=7,
                                    recorded_at=datetime(2026, 1, 1, tzinfo=UTC)),
                 SslLabsRankHistory(host="a.example.com", grade="A", rank=6,
@@ -936,7 +915,7 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_prune_rank_history_skips_when_retention_unlimited(self) -> None:
         async with self.session_factory() as session:
-            session.add_all([
+            await add_rows(session, *[
                 SslLabsRankHistory(host="a.example.com", grade="A+", rank=7,
                                    recorded_at=datetime(2026, 1, 1, tzinfo=UTC)),
                 SslLabsRankHistory(host="a.example.com", grade="A", rank=6,
@@ -1045,11 +1024,10 @@ class SslLabsServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_request_scan_cancels_task_when_tracking_registration_fails(self) -> None:
         async with self.session_factory() as session:
             site = Site(site_name="Example", domain="example.com", upstream_url="https://backend.example.com")
-            session.add(site)
-            await session.flush()
+            await add_rows(session, site)
 
             target = SslLabsTarget(site_id=site.id, host="example.com")
-            session.add(target)
+            await add_rows(session, target)
             await session.commit()
             target_id = target.id
 
@@ -1140,19 +1118,15 @@ class SslLabsRankHistoryTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "ssllabs.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False, class_=AsyncSession)
+        self.session_factory = create_test_session_factory(database_path)
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def _seed_history(self, session, *, host, grade, rank, recorded_at):
         entry = SslLabsRankHistory(host=host, grade=grade, rank=rank, recorded_at=recorded_at)
-        session.add(entry)
-        await session.flush()
+        await add_rows(session, entry)
         return entry
 
     async def test_build_rank_history_buckets_latest_grade_per_week(self) -> None:

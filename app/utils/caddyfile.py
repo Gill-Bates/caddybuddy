@@ -2,6 +2,7 @@
 #
 # app/utils/caddyfile.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -60,10 +61,6 @@ _SITE_HANDLER_DIRECTIVES = frozenset(
 )
 _CADDY_TOKEN_FORBIDDEN_RE = re.compile(r"[\s{}#]", re.ASCII)
 _SITE_LABEL_FORBIDDEN_RE = re.compile(r"[\r\n{}]", re.ASCII)
-_DIRECTIVE_WRAPPER_TEMPLATE = r"^{directive}(?:\s+|\s*\{{)"
-_DENIED_CUSTOM_DIRECTIVES = frozenset({"import"})
-# Also matches after "{" so single-line blocks like `handle /x { import foo }` are caught.
-_NESTED_IMPORT_RE = re.compile(r"(?m)(?:^|\{)\s*import(?:\s|$|\})")
 _SECURITY_HEADER_NAMES = frozenset(
     {
         "content-security-policy",
@@ -77,13 +74,6 @@ _SECURITY_HEADER_NAMES = frozenset(
         "x-powered-by",
     }
 )
-
-
-@dataclass(slots=True, frozen=True)
-class DomainDirectiveBuildResult:
-    upstream: str | None
-    caddy_directives: str | None
-    errors: tuple[str, ...] = ()
 
 
 def normalize_caddy_directives(raw_value: str) -> str | None:
@@ -124,7 +114,7 @@ def _normalize_caddy_token(value: str | None, label: str) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise ValueError(f"{label} must be a string")  # noqa: TRY004 -- callers catch ValueError to collect validation errors
+        raise ValueError(f"{label} must be a string")  # noqa: TRY004 -- the caller catches ValueError
 
     normalized = value.strip()
     if not normalized:
@@ -145,20 +135,13 @@ def _normalize_block_body(raw_value: str) -> str:
     return "\n".join(line.rstrip() for line in raw_value.strip().splitlines()).strip()
 
 
-def _normalize_inline_directive_args(raw_value: str, directive_name: str) -> str:
-    normalized = raw_value.strip()
-    if normalized.startswith(f"{directive_name} "):
-        normalized = normalized.removeprefix(f"{directive_name} ").strip()
-    return " ".join(normalized.split())
-
-
 def _is_comment_or_empty(value: str) -> bool:
     stripped = value.strip()
     return not stripped or stripped.startswith("#")
 
 
 def _strip_caddy_comment(line: str) -> str:
-    in_quote = False
+    quote: str | None = None
     escaped = False
     result: list[str] = []
     for character in line:
@@ -166,21 +149,22 @@ def _strip_caddy_comment(line: str) -> str:
             result.append(character)
             escaped = False
             continue
-        if character == "\\" and in_quote:
+        # Backtick tokens are raw strings in Caddy, so only double quotes honor escapes.
+        if character == "\\" and quote == '"':
             result.append(character)
             escaped = True
             continue
-        if character == '"':
-            in_quote = not in_quote
+        if character in '"`' and quote in (None, character):
+            quote = None if quote else character
             result.append(character)
             continue
-        if character == "#" and not in_quote:
+        if character == "#" and quote is None:
             break
         result.append(character)
     return "".join(result).rstrip()
 
 
-_QUOTED_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_QUOTED_TOKEN_RE = re.compile(r'"(?:\\.|[^"\\])*"|`[^`]*`')
 
 
 def caddy_syntax_text(line: str) -> str:
@@ -199,40 +183,6 @@ def _strip_caddy_comments(raw_value: str) -> str:
 def _is_closing_brace_line(line: str) -> bool:
     stripped = line.strip()
     return stripped.startswith("}") and _is_comment_or_empty(stripped[1:])
-
-
-def _has_roughly_balanced_braces(raw_value: str) -> bool:
-    depth = 0
-    for character in "\n".join(caddy_syntax_text(line) for line in raw_value.splitlines()):
-        if character == "{":
-            depth += 1
-        elif character == "}":
-            depth -= 1
-            if depth < 0:
-                return False
-    return depth == 0
-
-
-def _contains_full_directive_wrapper(raw_value: str, directive_name: str) -> bool:
-    normalized = raw_value.strip()
-    return (
-        re.match(
-            _DIRECTIVE_WRAPPER_TEMPLATE.format(directive=re.escape(directive_name)),
-            normalized,
-        )
-        is not None
-    )
-
-
-def _validate_block_body(label: str, directive_name: str, raw_value: str) -> str | None:
-    normalized = raw_value.strip()
-    if not normalized:
-        return None
-    if _contains_full_directive_wrapper(normalized, directive_name):
-        return f"{label} expects only the inner directives, not the outer {directive_name} wrapper."
-    if not _has_roughly_balanced_braces(normalized):
-        return f"{label} contains unbalanced braces."
-    return None
 
 
 def _split_top_level_directives(directives: str) -> list[str]:
@@ -268,27 +218,6 @@ def _split_top_level_directives(directives: str) -> list[str]:
     return [chunk for chunk in chunks if chunk]
 
 
-def _validate_custom_directives(raw_value: str | None) -> list[str]:
-    normalized = normalize_caddy_directives(raw_value or "")
-    if not normalized:
-        return []
-
-    errors: list[str] = []
-
-    # Check for import directive anywhere (including nested blocks)
-    if _NESTED_IMPORT_RE.search(normalized):
-        errors.append("Custom directive 'import' is not allowed.")
-        return errors
-
-    for chunk in _split_top_level_directives(normalized):
-        header, _body = _split_block_header_and_body(chunk)
-        directive = header.split(maxsplit=1)[0].lower() if header else ""
-        if directive in _DENIED_CUSTOM_DIRECTIVES:
-            errors.append(f"Custom directive '{directive}' is not allowed.")
-
-    return errors
-
-
 def _split_block_header_and_body(chunk: str) -> tuple[str, str | None]:
     lines = [line.rstrip() for line in chunk.strip().splitlines()]
     if not lines:
@@ -307,135 +236,6 @@ def _split_block_header_and_body(chunk: str) -> tuple[str, str | None]:
         return first_line[:-1].rstrip(), _normalize_block_body("\n".join(lines[1:-1]))
 
     return first_line, _normalize_block_body("\n".join(lines[1:]))
-
-
-def build_domain_directives(
-    *,
-    upstream: str | None,
-    reverse_proxy_options: str | None,
-    encode_directives: str | None,
-    header_directives: str | None,
-    request_body_directives: str | None,
-    log_directives: str | None,
-    tls_directives: str | None,
-    basic_auth_directives: str | None,
-    custom_directives: str | None,
-) -> str | None:
-    """Build domain directives from structured managed blocks plus free-form custom directives."""
-    normalized_upstream = _normalize_caddy_token(upstream, "Upstream")
-    normalized_reverse_proxy_options = _normalize_block_body(reverse_proxy_options or "")
-    normalized_encode_directives = _normalize_inline_directive_args(encode_directives or "", "encode")
-    normalized_header_directives = _normalize_block_body(header_directives or "")
-    normalized_request_body_directives = _normalize_block_body(request_body_directives or "")
-    normalized_log_directives = _normalize_block_body(log_directives or "")
-    normalized_tls_directives = _normalize_block_body(tls_directives or "")
-    normalized_basic_auth_directives = _normalize_block_body(basic_auth_directives or "")
-    normalized_custom_directives = normalize_caddy_directives(custom_directives or "")
-
-    blocks: list[str] = []
-
-    if normalized_basic_auth_directives:
-        blocks.append(f"basic_auth {{\n{normalized_basic_auth_directives}\n}}")
-
-    if normalized_upstream:
-        if normalized_reverse_proxy_options:
-            blocks.append(f"reverse_proxy {normalized_upstream} {{\n{normalized_reverse_proxy_options}\n}}")
-        else:
-            blocks.append(f"reverse_proxy {normalized_upstream}")
-
-    if normalized_encode_directives:
-        blocks.append(f"encode {normalized_encode_directives}")
-
-    if normalized_header_directives:
-        blocks.append(f"header {{\n{normalized_header_directives}\n}}")
-
-    if normalized_request_body_directives:
-        blocks.append(f"request_body {{\n{normalized_request_body_directives}\n}}")
-
-    if normalized_log_directives:
-        blocks.append(f"log {{\n{normalized_log_directives}\n}}")
-
-    if normalized_tls_directives:
-        blocks.append(f"tls {{\n{normalized_tls_directives}\n}}")
-
-    if normalized_custom_directives:
-        blocks.append(normalized_custom_directives)
-
-    return "\n\n".join(blocks) or None
-
-
-def prepare_domain_directives(
-    *,
-    upstream: str | None,
-    reverse_proxy_options: str | None,
-    encode_directives: str | None,
-    header_directives: str | None,
-    request_body_directives: str | None,
-    log_directives: str | None,
-    tls_directives: str | None,
-    basic_auth_directives: str | None,
-    custom_directives: str | None,
-) -> DomainDirectiveBuildResult:
-    """Normalize, validate, and build domain directives for previews and persistence."""
-    errors: list[str] = []
-    try:
-        normalized_upstream = _normalize_caddy_token(upstream, "Upstream")
-    except ValueError as exc:
-        normalized_upstream = ""
-        errors.append(str(exc))
-    normalized_reverse_proxy_options = _normalize_block_body(reverse_proxy_options or "")
-    normalized_encode_directives = _normalize_inline_directive_args(encode_directives or "", "encode")
-    normalized_header_directives = _normalize_block_body(header_directives or "")
-    normalized_request_body_directives = _normalize_block_body(request_body_directives or "")
-    normalized_log_directives = _normalize_block_body(log_directives or "")
-    normalized_tls_directives = _normalize_block_body(tls_directives or "")
-    normalized_basic_auth_directives = _normalize_block_body(basic_auth_directives or "")
-    normalized_custom_directives = normalize_caddy_directives(custom_directives or "")
-
-    if not normalized_upstream and normalized_reverse_proxy_options:
-        errors.append("Reverse proxy options require an upstream target.")
-
-    for label, directive_name, raw_value in (
-        ("Reverse proxy options", "reverse_proxy", normalized_reverse_proxy_options),
-        ("Header block", "header", normalized_header_directives),
-        ("Request body block", "request_body", normalized_request_body_directives),
-        ("Log block", "log", normalized_log_directives),
-        ("TLS block", "tls", normalized_tls_directives),
-        ("Basic auth block", "basic_auth", normalized_basic_auth_directives),
-    ):
-        error = _validate_block_body(label, directive_name, raw_value)
-        if error is not None:
-            errors.append(error)
-
-    if normalized_encode_directives and any(brace in normalized_encode_directives for brace in "{}"):
-        errors.append("Encode settings accept only inline arguments, for example 'zstd gzip'.")
-
-    if normalized_custom_directives and not _has_roughly_balanced_braces(normalized_custom_directives):
-        errors.append("Additional custom directives appear to contain unbalanced braces.")
-
-    try:
-        errors.extend(_validate_custom_directives(custom_directives))
-    except ValueError as exc:
-        errors.append(str(exc))
-
-    caddy_directives = build_domain_directives(
-        upstream=normalized_upstream or None,
-        reverse_proxy_options=normalized_reverse_proxy_options,
-        encode_directives=normalized_encode_directives,
-        header_directives=normalized_header_directives,
-        request_body_directives=normalized_request_body_directives,
-        log_directives=normalized_log_directives,
-        tls_directives=normalized_tls_directives,
-        basic_auth_directives=normalized_basic_auth_directives,
-        custom_directives=normalized_custom_directives,
-    )
-
-    resolved_upstream = normalized_upstream or extract_upstream_from_directives(caddy_directives)
-    return DomainDirectiveBuildResult(
-        upstream=resolved_upstream,
-        caddy_directives=caddy_directives,
-        errors=tuple(errors),
-    )
 
 
 def extract_upstream_from_directives(directives: str | None) -> str | None:
@@ -547,21 +347,6 @@ def directives_have_import(directives: str | None, import_name: str) -> bool:
     normalized_import_name = import_name.lower()
     for match in _IMPORT_RE.finditer(_strip_caddy_comments(directives)):
         if match.group(1).lower() == normalized_import_name:
-            return True
-    return False
-
-
-def directives_have_log_block(directives: str | None) -> bool:
-    """Return True if directives contain a top-level log block."""
-    if not directives:
-        return False
-    try:
-        chunks = _split_top_level_directives(_strip_caddy_comments(directives))
-    except ValueError:
-        return False
-    for chunk in chunks:
-        header, _body = _split_block_header_and_body(chunk)
-        if header.split(maxsplit=1)[0].lower() == "log":
             return True
     return False
 
@@ -735,9 +520,9 @@ def tls_snippet_names(caddyfile: str) -> frozenset[str]:
     """Return the names of snippets in ``caddyfile`` that contain a ``tls`` directive."""
     names: set[str] = set()
     for snippet in parse_caddyfile(caddyfile).snippets:
-        header, _newline, body = snippet.partition("\n")
-        match = _SNIPPET_HEADER_RE.match(header.strip())
-        if match is not None and _TLS_DIRECTIVE_RE.search(body):
+        header, body = _split_block_header_and_body(_strip_caddy_comments(snippet))
+        match = _SNIPPET_HEADER_RE.match(header)
+        if match is not None and body and _TLS_DIRECTIVE_RE.search(body):
             names.add(match.group(1))
     return frozenset(names)
 
@@ -828,7 +613,7 @@ def _extract_domain_from_label(label: str) -> str:
     """Extract clean domain names from a site label."""
     domains = []
     for part in label.split(","):
-        part = part.strip()
+        part = part.strip().lower()
         if part.startswith("http://"):
             part = part[7:]
         elif part.startswith("https://"):
@@ -836,7 +621,7 @@ def _extract_domain_from_label(label: str) -> str:
         if ":" in part:
             part = part.split(":")[0]
         if part:
-            domains.append(part.lower())
+            domains.append(part)
     return ", ".join(domains)
 
 
@@ -867,14 +652,13 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
         if "{" in stripped:
             header_end = stripped.find("{")
             header = stripped[:header_end].strip()
-            inline_remainder = stripped[header_end + 1:].strip()
 
             block_lines = [line]
             syntax = caddy_syntax_text(stripped)
             depth = syntax.count("{") - syntax.count("}")
 
             if depth == 0 and "}" in syntax:
-                body = inline_remainder.rstrip("}").strip()
+                body = _strip_caddy_comment(stripped).partition("{")[2].rpartition("}")[0].strip()
             else:
                 i += 1
                 while i < len(lines) and depth > 0:
@@ -917,6 +701,8 @@ def parse_caddyfile(content: str) -> ParsedCaddyfile:
 # The Caddy admin endpoint and ACME email are owned by CaddyBuddy settings, not the
 # stored baseline, so any baseline-level admin/email lines are stripped and replaced.
 _MANAGED_GLOBAL_DIRECTIVE_RE = re.compile(r"^\s*(?:admin|email)\b")
+# A bare "{" opens the global block; "{$ENV} {" is a site label built from a placeholder.
+_GLOBAL_BLOCK_OPEN_RE = re.compile(r"^\{(?:\s|$)")
 
 
 def inject_global_options(baseline: str, *, admin: str | None, email: str | None) -> str:
@@ -943,10 +729,10 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
     depth = 0
     open_idx: int | None = None
     for idx, line in enumerate(lines):
-        if depth == 0 and line.strip() == "{":
+        line_syntax = caddy_syntax_text(line)
+        if depth == 0 and _GLOBAL_BLOCK_OPEN_RE.match(line_syntax):
             open_idx = idx
             break
-        line_syntax = caddy_syntax_text(line)
         depth += line_syntax.count("{") - line_syntax.count("}")
         depth = max(depth, 0)
 
@@ -954,6 +740,16 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
         block = "\n".join(["{", *managed, "}"])
         rest = baseline.strip()
         return f"{block}\n\n{rest}".strip() if rest else block
+
+    opening = _strip_caddy_comment(lines[open_idx]).strip()
+    if opening != "{":
+        opening_syntax = caddy_syntax_text(opening)
+        _header, inline_body = _split_block_header_and_body(opening)
+        if inline_body is not None and opening_syntax.count("{") == opening_syntax.count("}"):
+            expanded = ["{", *(f"    {line}" for line in inline_body.splitlines()), "}"]
+        else:
+            expanded = ["{", f"    {opening[1:].strip()}"]
+        lines[open_idx:open_idx + 1] = expanded
 
     # Find the matching closing brace for the global block.
     depth = 0
@@ -965,11 +761,19 @@ def inject_global_options(baseline: str, *, admin: str | None, email: str | None
             close_idx = idx
             break
 
-    body = [
-        line
-        for line in lines[open_idx + 1:close_idx]
-        if not _MANAGED_GLOBAL_DIRECTIVE_RE.match(line)
-    ]
+    # Only top-level options are managed; a nested "email" (e.g. in cert_issuer) stays.
+    body: list[str] = []
+    depth = 0
+    skipping = False
+    for line in lines[open_idx + 1:close_idx]:
+        line_syntax = caddy_syntax_text(line)
+        if depth == 0 and _MANAGED_GLOBAL_DIRECTIVE_RE.match(line_syntax):
+            skipping = True
+        depth = max(depth + line_syntax.count("{") - line_syntax.count("}"), 0)
+        if skipping:
+            skipping = depth > 0
+            continue
+        body.append(line)
 
     new_lines = lines[: open_idx + 1] + managed + body + lines[close_idx:]
     return "\n".join(new_lines).strip()

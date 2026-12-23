@@ -103,14 +103,14 @@ body {
 }
 
 .md-typeset .hero {
-    padding: 1rem 0 1.5rem;
+    padding: 0 0 0.75rem;
     text-align: center;
 }
 
 .md-typeset .hero img {
     width: 100%;
     height: auto;
-    max-width: min(100%, 31rem);
+    max-width: min(100%, 20rem);
 }
 
 /* Material's #only-light/#only-dark rules match only default/slate, so both logos would
@@ -123,10 +123,19 @@ body {
 .md-typeset .hero__tagline {
     color: var(--md-default-fg-color--light);
     font-size: 1.08rem;
-    margin: 1rem auto 1.5rem;
+    margin: 0.75rem auto 1rem;
     max-width: 46rem;
 }
 
+.md-typeset h1.hero-title {
+    clip-path: inset(50%);
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+}
 .md-typeset .grid.cards {
     gap: 1rem;
 }

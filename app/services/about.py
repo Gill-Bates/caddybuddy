@@ -2,6 +2,7 @@
 #
 # app/services/about.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """About page data: runtime metadata, dependencies, changelog, and GitHub update checks."""
@@ -9,10 +10,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -20,9 +19,15 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TypedDict
 
-import httpx2
 import markdown as _markdown
 import nh3
+from gillbates_github_release_checker import (
+    ReleaseCheckError,
+    ReleaseHttpStatusError,
+    ReleaseNetworkError,
+    fetch_latest_release,
+    is_newer,
+)
 
 from app.config.settings import get_settings
 from app.services.build_info import get_build_info
@@ -30,13 +35,12 @@ from app.services.build_info import get_build_info
 logger = logging.getLogger(__name__)
 
 GITHUB_REPO = "Gill-Bates/caddybuddy"
-GITHUB_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 
 # Dependencies surfaced on the About page (PyPA-normalized names resolved below).
 _KEY_PACKAGES = (
-    "aiosqlite", "bcrypt", "cryptography", "fastapi", "httpx2", "itsdangerous",
+    "bcrypt", "cryptography", "fastapi", "gillbates-sqlite-toolkit", "httpx2", "itsdangerous",
     "jinja2", "markdown", "nh3", "pydantic", "pydantic-settings",
-    "python-multipart", "qrcode", "sqlalchemy", "uvicorn",
+    "python-multipart", "qrcode", "uvicorn",
 )
 
 # Allowed HTML tags/attrs for sanitized changelog rendering.
@@ -171,21 +175,6 @@ async def get_about_data() -> dict[str, object]:
     return {**data, "dependencies": list(data["dependencies"])}
 
 
-def _parse_version(version_str: str) -> tuple[int, ...]:
-    """Parse a version string ('1.2.3', 'v1.2.3', '1.2.3-beta') to a comparable tuple."""
-    match = re.match(r"^(\d+(?:\.\d+)*)", (version_str or "").lstrip("v").strip())
-    if not match:
-        return (0,)
-    return tuple(int(part) for part in match.group(1).split("."))
-
-
-def _is_newer_version(current: str, latest: str) -> bool:
-    """Return True when ``latest`` is a newer release than ``current``."""
-    if current == "dev":
-        return False
-    return _parse_version(latest) > _parse_version(current)
-
-
 def _check_for_updates_blocking(force: bool) -> UpdateInfo:
     """Query GitHub for the latest release (blocking; cached for one hour)."""
     global _update_check_cache, _update_check_time
@@ -209,35 +198,28 @@ def _check_for_updates_blocking(force: bool) -> UpdateInfo:
         result["error"] = "Development version - update check disabled"
     else:
         try:
-            with httpx2.Client(timeout=httpx2.Timeout(_UPDATE_CHECK_TIMEOUT_SECONDS)) as client:
-                response = client.get(
-                    GITHUB_API_URL,
-                    headers={
-                        "Accept": "application/vnd.github+json",
-                        "User-Agent": f"CaddyBuddy/{current_version}",
-                    },
-                    follow_redirects=True,
-                )
-                response.raise_for_status()
-                data = response.json()
-
-            latest_tag = str(data.get("tag_name", "")).lstrip("v")
-            result["latest_version"] = latest_tag
-            result["release_url"] = data.get("html_url")
-            result["published_at"] = data.get("published_at")
-            if latest_tag and _is_newer_version(current_version, latest_tag):
+            release = fetch_latest_release(
+                GITHUB_REPO,
+                user_agent=f"CaddyBuddy/{current_version}",
+                timeout=_UPDATE_CHECK_TIMEOUT_SECONDS,
+            )
+            result["latest_version"] = release.version
+            result["release_url"] = release.html_url
+            result["published_at"] = release.published_at
+            if is_newer(current_version, release.version):
                 result["update_available"] = True
-                logger.info("Update available: %s -> %s", current_version, latest_tag)
-        except httpx2.HTTPStatusError as exc:
-            result["error"] = f"GitHub API error: {exc.response.status_code}"
+                logger.info("Update available: %s -> %s", current_version, release.version)
+        except ReleaseHttpStatusError as exc:
+            result["error"] = f"GitHub API error: {exc.status}"
             logger.warning("Update check failed: %s", exc)
-        except httpx2.TimeoutException:
-            result["error"] = "Connection timeout"
-        except httpx2.RequestError as exc:
-            result["error"] = f"Network error: {exc}"
-        except (json.JSONDecodeError, ValueError) as exc:
+        except ReleaseNetworkError as exc:
+            if isinstance(exc.__cause__, TimeoutError):
+                result["error"] = "Connection timeout"
+            else:
+                result["error"] = f"Network error: {exc}"
+        except ReleaseCheckError as exc:
             result["error"] = f"Invalid response: {exc}"
-
+            logger.warning("Update check failed: %s", exc)
     with _update_check_lock:
         # A transient failure must not replace a known good result.
         if result["error"] is not None and _update_check_cache is not None and _update_check_cache["error"] is None:

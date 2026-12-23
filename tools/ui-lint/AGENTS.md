@@ -1,5 +1,5 @@
 <!-- Parent: ../AGENTS.md -->
-<!-- Generated: 2026-09-15 | Updated: 2026-09-15 -->
+<!-- Generated: 2026-09-15 | Updated: 2026-12-22 -->
 
 # ui-lint
 
@@ -28,6 +28,7 @@ Playwright-based UI audit tool for CaddyBuddy: accessibility checks (axe-core), 
 - If the audit account has two-factor authentication enabled, `login()` (`lib/browser-utils.mjs`) automatically completes the `/login/otp` challenge using `lib/totp.mjs`; set the `UI_LINT_OTP_SECRET` env var or an `otpSecret` field in the credentials file to the account's TOTP secret, or login will fail with a two-factor-required error.
 - `browser/` files run inside the page context (injected via `lib/inject-analyzers.mjs`) — they cannot use Node built-ins; keep them browser-safe.
 - Dependencies are declared as `"latest"` in `package.json` — if an audit starts failing unexpectedly after installation, check the lockfile and upstream changes before assuming an app regression.
+- Use the repository-installed Playwright and matching browser binaries. A missing engine is an evidence gap; Chromium at a small viewport is not Safari or real-device evidence. Keep credentials and generated captures out of commits.
 
 ### Testing Requirements
 - Run `npm test` (`node --test lib/*.test.mjs visual/*.test.mjs`) for the tracked Node unit tests.

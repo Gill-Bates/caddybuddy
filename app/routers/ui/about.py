@@ -2,6 +2,7 @@
 #
 # app/routers/ui/about.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """About page: version, dependencies, changelog, and GitHub update checks."""
@@ -10,9 +11,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import redirect_to, render_template
 from app.services.about import check_for_updates, get_about_data
 
@@ -24,7 +24,7 @@ router = APIRouter()
 @router.get("/about", response_class=HTMLResponse)
 async def about_page(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_user(request, session)
     if current_user is None:
@@ -47,7 +47,7 @@ async def about_page(
 async def about_check_updates(
     request: Request,
     force: bool = Query(False, description="Bypass the cache and query GitHub immediately"),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> Response:
     current_user = await require_user(request, session)
     if current_user is None:

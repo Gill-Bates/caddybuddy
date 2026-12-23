@@ -1,6 +1,7 @@
 //
 // app/static/js/app-core.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 (() => {
@@ -1229,6 +1230,33 @@
         }
     });
     document.addEventListener("DOMContentLoaded", () => {
+        for (const input of document.querySelectorAll('.app-body:not(.app-body--public) input[type="password"][id]')) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "btn btn-sm btn-outline-secondary mt-2";
+            button.textContent = "Show password";
+            button.setAttribute("aria-controls", input.id);
+            button.addEventListener("click", () => {
+                input.type = input.type === "password" ? "text" : "password";
+                button.textContent = input.type === "password" ? "Show password" : "Hide password";
+            });
+            input.after(button);
+        }
+        const recoveryCodes = document.getElementById("recovery-codes");
+        if (recoveryCodes instanceof HTMLElement) {
+            document.querySelector("[data-recovery-download]")?.addEventListener("click", () => {
+                const blob = new Blob([`${readCopySource(recoveryCodes)}\n`], { type: "text/plain;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "caddybuddy-recovery-codes.txt";
+                document.body.append(link);
+                link.click();
+                link.remove();
+                window.setTimeout(() => URL.revokeObjectURL(url), 0);
+            });
+            document.querySelector("[data-recovery-print]")?.addEventListener("click", () => window.print());
+        }
         for (const form of document.querySelectorAll("[data-password-checklist-form]")) {
             if (!(form instanceof HTMLFormElement) || !form.id) {
                 continue;

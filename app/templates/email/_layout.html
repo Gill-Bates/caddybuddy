@@ -1,0 +1,40 @@
+{# Shared skeleton for transactional mail: tables and inline styles only, no link, image or stylesheet. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="supported-color-schemes" content="light">
+    <title>{% block heading %}CaddyBuddy{% endblock %}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#ebe3d2; color:#15222e; font-family:'Avenir Next','Segoe UI','Helvetica Neue',Arial,sans-serif;">
+    <div style="display:none; max-height:0; overflow:hidden; opacity:0;">{% block preheader %}{% endblock %}</div>
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ebe3d2;">
+        <tr>
+            <td align="center" style="padding:32px 12px;">
+                <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:600px; max-width:100%; background-color:#ffffff; border:1px solid #d6d0c2; border-radius:12px; mso-table-lspace:0pt; mso-table-rspace:0pt;">
+                    <tr>
+                        <td style="padding:24px 32px 8px 32px; font-size:22px; line-height:28px; font-weight:700; color:#0f766e;">CaddyBuddy</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:8px 32px 0 32px;">
+                            <h1 style="margin:0; font-size:20px; line-height:28px; font-weight:600; color:#15222e;">{{ self.heading() }}</h1>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:16px 32px 28px 32px; font-size:15px; line-height:23px; color:#15222e;">
+                            {% block content %}{% endblock %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:16px 32px 24px 32px; border-top:1px solid #d6d0c2; font-size:12px; line-height:18px; color:#5c6773;">
+                            This message was sent automatically by CaddyBuddy. Please do not reply directly to this email.
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>

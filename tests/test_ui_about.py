@@ -2,6 +2,7 @@
 #
 # tests/test_ui_about.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv()
 
 from fastapi.testclient import TestClient
+from gillbates_github_release_checker import ReleaseNetworkError
 
 from app.routers.ui.about import router as about_router
 from tests.ui_test_app import build_ui_test_app
@@ -25,10 +27,14 @@ def tearDownModule() -> None:
     _ENV.restore()
 
 
+def _timeout_error() -> ReleaseNetworkError:
+    error = ReleaseNetworkError("timed out")
+    error.__cause__ = TimeoutError("t")
+    return error
+
+
 class UpdateCheckCacheTests(unittest.TestCase):
     def test_transient_failure_keeps_known_update_result(self) -> None:
-        import httpx2
-
         import app.services.about as about_module
 
         good = {
@@ -43,22 +49,20 @@ class UpdateCheckCacheTests(unittest.TestCase):
             patch.object(about_module, "_update_check_cache", good),
             patch.object(about_module, "_update_check_time", 0.0),
             patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
-            patch.object(about_module.httpx2, "Client", side_effect=httpx2.ConnectTimeout("t")),
+            patch.object(about_module, "fetch_latest_release", side_effect=_timeout_error()),
         ):
             result = about_module._check_for_updates_blocking(force=True)
             self.assertIs(result, good)
             self.assertIs(about_module._update_check_cache, good)
 
     def test_failure_is_cached_when_no_good_result_exists(self) -> None:
-        import httpx2
-
         import app.services.about as about_module
 
         with (
             patch.object(about_module, "_update_check_cache", None),
             patch.object(about_module, "_update_check_time", 0.0),
             patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
-            patch.object(about_module.httpx2, "Client", side_effect=httpx2.ConnectTimeout("t")),
+            patch.object(about_module, "fetch_latest_release", side_effect=_timeout_error()),
         ):
             result = about_module._check_for_updates_blocking(force=True)
             self.assertEqual(result["error"], "Connection timeout")

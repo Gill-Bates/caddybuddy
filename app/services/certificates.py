@@ -2,12 +2,14 @@
 #
 # app/services/certificates.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
 
 import logging
 import math
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -267,8 +269,18 @@ def scan_certificate_storage(certificates_path: Path | None) -> tuple[list[Parse
 
     parsed: list[ParsedCertificate] = []
     storage_error = False
+    def record_walk_error(exc: OSError) -> None:
+        nonlocal storage_error
+        storage_error = True
+        logger.warning("Could not scan certificate storage %s: %s", exc.filename or certificates_path, exc)
+
     try:
-        cert_iter = certificates_path.rglob("*.crt")
+        cert_iter = (
+            Path(root, name)
+            for root, _, names in os.walk(certificates_path, onerror=record_walk_error)
+            for name in names
+            if name.endswith(".crt")
+        )
         for checked, cert_path in enumerate(cert_iter, start=1):
             if checked > _MAX_CERT_INDEX_SCAN_FILES:
                 logger.warning("Certificate index scan limit exceeded: %s", certificates_path)

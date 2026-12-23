@@ -2,6 +2,7 @@
 #
 # tools/private_wheels.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Ties the private gillbates-* wheels to uv.lock; the file is identical in every repository.
@@ -39,7 +40,7 @@ WHEEL_DIR = "wheels"
 CHECKER_DIR = "checker"
 CHECKER_FILES = ("check_private_packages.py", "cython_packages.py")
 HASH_LINE = re.compile(r"(?P<digest>[0-9a-f]{64})  (?P<name>\S+)")
-DIRECT_REFERENCE = re.compile(r"\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*@\s*git\+[^@#\s]+@(?P<tag>[^#\s;]+)")
+DIRECT_REFERENCE = re.compile(r"\s*(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\]\s*)?@\s*git\+[^@#\s]+@(?P<tag>[^#\s;]+)")
 
 
 def _fail(message: str) -> NoReturn:

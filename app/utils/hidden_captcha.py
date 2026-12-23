@@ -2,6 +2,7 @@
 #
 # app/utils/hidden_captcha.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Invisible, no-interaction anti-bot validation for public auth forms."""
@@ -17,7 +18,10 @@ from time import time
 
 HONEYPOT_FIELD_NAME = "website"
 _SALT = "caddybuddy-hidden-captcha"
-_TOKEN_VERSION = "v1"
+_TOKEN_VERSION = "v2"
+# v1 carried whole seconds, so the minimum age could be undercut by up to 1 s; still
+# accepted until tokens issued before the switch expire.
+_LEGACY_TOKEN_VERSION = "v1"
 DEFAULT_MAX_AGE_SECONDS = 6 * 60 * 60
 DEFAULT_MIN_AGE_SECONDS = 1.0
 
@@ -41,7 +45,7 @@ def _sign(secret_key: str, payload: str) -> str:
 
 def issue_captcha_token(secret_key: str) -> str:
     """Mint a signed, timestamped token for an authentication form."""
-    payload = f"{_TOKEN_VERSION}:{int(time())}"
+    payload = f"{_TOKEN_VERSION}:{int(time() * 1000)}"
     signature = _sign(secret_key, payload)
     raw = f"{payload}:{signature}".encode()
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
@@ -70,13 +74,14 @@ def verify_captcha_token(
     except (ValueError, UnicodeDecodeError, binascii.Error):
         return CaptchaOutcome.INVALID
 
-    if version != _TOKEN_VERSION or not hmac.compare_digest(signature, _sign(secret_key, payload)):
+    if version not in (_TOKEN_VERSION, _LEGACY_TOKEN_VERSION) or not hmac.compare_digest(signature, _sign(secret_key, payload)):
         return CaptchaOutcome.INVALID
 
     try:
-        issued_at = int(issued_at_raw)
+        issued_at_value = int(issued_at_raw)
     except ValueError:
         return CaptchaOutcome.INVALID
+    issued_at = issued_at_value / 1000 if version == _TOKEN_VERSION else issued_at_value
 
     age_seconds = (now if now is not None else time()) - issued_at
     if age_seconds < 0:

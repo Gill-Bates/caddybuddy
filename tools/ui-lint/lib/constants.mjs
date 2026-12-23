@@ -1,6 +1,7 @@
 //
 // tools/ui-lint/lib/constants.mjs
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 export const VISUAL_DRIFT_THRESHOLD = 0.0025;

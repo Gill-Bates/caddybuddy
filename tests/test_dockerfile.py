@@ -2,6 +2,7 @@
 #
 # tests/test_dockerfile.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -112,3 +113,13 @@ def test_caddy_service_does_not_use_local_caddy_cli() -> None:
         assert token not in source, (
             f"caddy.py uses forbidden local CLI token: {token!r}"
         )
+
+
+def test_build_context_excludes_local_state_at_any_depth() -> None:
+    """Docker anchors bare patterns at the context root, so nested copies need **/."""
+    patterns = Path(".dockerignore").read_text(encoding="utf-8").splitlines()
+
+    for name in ("**/.agents/", "**/.kiro/", "**/data/", "**/.cache/", "**/*.backup"):
+        assert name in patterns
+    assert patterns.index("tools/") < patterns.index("!tools/private_wheels.py")
+    assert patterns.index("docker/*") < patterns.index("!docker/entrypoint.sh")

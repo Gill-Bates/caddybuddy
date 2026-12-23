@@ -2,6 +2,7 @@
 #
 # tests/test_ui_auth.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 from app.config.limiter import limiter
 from app.config.settings import get_settings
 from app.services.auth import PASSWORD_MIN_LENGTH
+from app.services.runtime_settings import MailPinMode
 from app.utils.hidden_captcha import CaptchaOutcome
 from tests.env_overrides import ModuleEnv
 
@@ -51,6 +53,12 @@ class UIAuthTests(unittest.TestCase):
             new=AsyncMock(return_value=True),
         )
         self.users_exist_patcher.start()
+        # The login page also reads the mail PIN mode, which the mocked session cannot provide.
+        self.mail_pin_mode_patcher = patch(
+            "app.routers.ui.auth.get_mail_pin_mode",
+            new=AsyncMock(return_value=MailPinMode.OFF),
+        )
+        self.mail_pin_mode_patcher.start()
         self._limiter_enabled = limiter.enabled
         limiter.enabled = False
 
@@ -58,6 +66,7 @@ class UIAuthTests(unittest.TestCase):
         self.captcha_verifier_patcher.stop()
         self.passkey_available_patcher.stop()
         self.users_exist_patcher.stop()
+        self.mail_pin_mode_patcher.stop()
         limiter.enabled = self._limiter_enabled
         get_settings.cache_clear()
 
@@ -235,6 +244,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="hashed-password",
             otp_secret=None,
             otp_enabled=False,
+            mail_pin_enabled=False,
         )
 
         with (
@@ -269,6 +279,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="hashed-password",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
 
@@ -306,6 +317,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="hashed-password",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
 
@@ -350,6 +362,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="original-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
         changed_user = SimpleNamespace(
@@ -358,6 +371,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="changed-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
 
@@ -397,6 +411,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="password-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
 
@@ -652,6 +667,7 @@ class UIAuthTests(unittest.TestCase):
             password_hash="password-hash",
             otp_secret="encrypted-secret",
             otp_enabled=True,
+            mail_pin_enabled=False,
             is_active=True,
         )
         deactivated = SimpleNamespace(**{**vars(user), "is_active": False})

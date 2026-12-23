@@ -1,6 +1,6 @@
 #
 # .github/workflows/ci.yml
-# Purpose: PR and push gate (ruff, pytest) and the one build of the private gillbates-* wheels
+# Purpose: PR and push gate (Node tests, ruff, pytest) and the one build of the private gillbates-* wheels
 #   that docker-build.yml reuses as release gate.
 # Related: docker-build.yml (release), docs-build.yml (Pages).
 #
@@ -23,12 +23,31 @@ on:
         required: true
 permissions:
   contents: read
-# Only a pull request run is cancellable: a push run is the gate result a release
-# reads, so a newer push must not cancel it.
+# Releases call this gate for their tag instead of consuming an earlier branch run.
+# Only branch pushes and pull requests supersede; tag/manual runs keep a unique group.
+# A dedicated prefix also separates the reusable gate from its caller's release lock.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ci-source-${{ github.workflow }}-${{ github.event_name }}-${{
+    (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch') }}
 jobs:
+  # Node tests need no private wheels or secrets and must also run for fork PRs.
+  # Keep this reversible test job parallel to wheels for earlier feedback.
+  node-tests:
+    name: Node logic tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      # Use the runner's preinstalled Node, as for the existing standalone tests.
+      - name: Run standalone Node logic tests
+        run: node --test tests/*.mjs
   # Built once per run and architecture, so the wheels that pass the tests are the wheels that
   # ship; the ABI is fixed (Python 3.14), so the artifact name carries only the architecture.
   wheels:
@@ -42,7 +61,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
             platform: linux/amd64
           - arch: arm64
             runner: ubuntu-26.04-arm
@@ -93,7 +112,7 @@ jobs:
   check:
     name: Check (${{ matrix.check }})
     needs: wheels
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false

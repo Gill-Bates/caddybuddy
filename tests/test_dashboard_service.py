@@ -2,6 +2,7 @@
 #
 # tests/test_dashboard_service.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -19,8 +20,7 @@ from tests.env_overrides import ModuleEnv
 
 _ENV = ModuleEnv(
     {
-        "CB_SECRET_KEY": "unit-test-secret-key-for-testing",
-        "CADDYBUDDY_SECRET_KEY": "unit-test-secret-key-for-testing",
+        "SECRET_KEY": "unit-test-secret-key-for-testing",
     }
 )
 
@@ -417,7 +417,7 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(certs_module, "_MAX_CERT_INDEX_SCAN_FILES", 0),
             patch.object(Path, "exists", return_value=True),
             patch.object(Path, "is_dir", return_value=True),
-            patch.object(Path, "rglob", return_value=iter([cert_path])),
+            patch.object(certs_module.os, "walk", return_value=iter([(cert_path.parent, [], [cert_path.name])])),
             patch.object(Path, "is_file", return_value=True),
             patch.object(certs_module, "load_x509_certificate_from_path", return_value=certificate),
         ):
@@ -440,7 +440,7 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(Path, "is_dir", return_value=True),
-            patch.object(Path, "rglob", return_value=iter([cert_path])),
+            patch.object(certs_module.os, "walk", return_value=iter([(cert_path.parent, [], [cert_path.name])])),
             patch.object(Path, "is_file", return_value=True),
             patch.object(certs_module, "load_x509_certificate_from_path", side_effect=PermissionError("denied")),
         ):
@@ -449,20 +449,17 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed, [])
         self.assertTrue(storage_error)
 
-    def test_scan_certificate_storage_marks_storage_error_for_rglob_iteration_failure(self) -> None:
-        class BrokenIterator:
-            def __iter__(self):
-                return self
+    def test_scan_certificate_storage_marks_storage_error_for_unreadable_directory(self) -> None:
+        def denied_walk(top, onerror):
+            onerror(PermissionError(13, "denied", str(top)))
+            return iter(())
 
-            def __next__(self):
-                raise PermissionError("denied")
-
-        root = Path("/certs")
         with (
+            patch.object(Path, "exists", return_value=True),
             patch.object(Path, "is_dir", return_value=True),
-            patch.object(Path, "rglob", return_value=BrokenIterator()),
+            patch.object(certs_module.os, "walk", denied_walk),
         ):
-            parsed, storage_error = certs_module.scan_certificate_storage(root)
+            parsed, storage_error = certs_module.scan_certificate_storage(Path("/certs"))
 
         self.assertEqual(parsed, [])
         self.assertTrue(storage_error)
@@ -481,7 +478,7 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(Path, "exists", return_value=True),
             patch.object(Path, "is_dir", return_value=True),
-            patch.object(Path, "rglob", return_value=iter([cert_path])),
+            patch.object(certs_module.os, "walk", return_value=iter([(cert_path.parent, [], [cert_path.name])])),
             patch.object(Path, "is_file", is_file_side_effect),
             patch.object(certs_module, "load_x509_certificate_from_path", return_value=certificate),
             patch.object(certs_module, "certificate_names", return_value=(certs_module.CertificateName(value="example.com", source="san"),)),
@@ -582,6 +579,7 @@ class DashboardServiceTests(unittest.IsolatedAsyncioTestCase):
         remote_mock.assert_awaited_once_with(["example.com"])
         self.assertTrue(result["example.com"].valid)
         self.assertEqual(result["example.com"].status, "valid")
+        self.assertIn("storage_unavailable", result["example.com"].diagnostics)
 
     async def test_get_certificate_info_for_domains_remote_marks_task_exceptions_as_error(self) -> None:
         with patch.object(

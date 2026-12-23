@@ -2,6 +2,7 @@
 #
 # tests/test_runtime_settings.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from __future__ import annotations
@@ -11,9 +12,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-from app.models.base import Base
 from app.services import runtime_settings
 from app.services.runtime_settings import (
     MAINTENANCE_PAGE_MAX_LENGTH,
@@ -37,23 +35,17 @@ from app.services.runtime_settings import (
     set_ssllabs_history_retention_days,
     suggest_caddyfile_path,
 )
+from tests.db_support import create_test_session_factory
 
 
 class RuntimeSettingsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         database_path = Path(self._temp_dir.name) / "test.db"
-        self.engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
-        self.session_factory = async_sessionmaker(
-            self.engine,
-            expire_on_commit=False,
-            class_=AsyncSession,
-        )
+        self.session_factory = create_test_session_factory(database_path)
 
     async def asyncTearDown(self) -> None:
-        await self.engine.dispose()
+        self.session_factory.close()
         self._temp_dir.cleanup()
 
     async def test_get_caddy_config_returns_defaults_when_not_persisted(self) -> None:

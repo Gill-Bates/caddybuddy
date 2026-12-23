@@ -2,6 +2,7 @@
 #
 # app/dependencies/web.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import hmac
@@ -9,6 +10,7 @@ import math
 import re
 import secrets
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
 from hashlib import sha256
@@ -17,11 +19,10 @@ from urllib.parse import unquote
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.routing import NoMatchFound
 
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.models.entities import User
 from app.repositories.users import user_repository
 from app.services.build_info import get_build_info
@@ -33,6 +34,7 @@ _UNSAFE_REDIRECT_PATH_RE = re.compile(r"[\x00-\x1f\x7f\\]")
 # Allow up to a minute of clock skew before treating a session timestamp as
 # being from the future (and therefore tampered/invalid).
 _SESSION_CLOCK_SKEW_SECONDS = 60
+PIN_CHALLENGE_TTL_SECONDS = 600
 
 
 settings = get_settings()
@@ -108,12 +110,16 @@ def user_session_fingerprint(user: User) -> str:
     changes and any old session cookies are automatically rejected.
     """
     master_secret = settings.secret_key.get_secret_value().encode("utf-8")
-    authentication_state = "\0".join((user.password_hash, user.otp_secret or "", str(bool(user.otp_enabled))))
+    parts = [user.password_hash, user.otp_secret or "", str(bool(user.otp_enabled))]
+    if user.mail_pin_enabled:
+        # Appended only when set, so sessions that predate mail PIN stay valid.
+        parts.append("mail-pin")
+    authentication_state = "\0".join(parts)
     digest = hmac.new(master_secret, authentication_state.encode("utf-8"), sha256).hexdigest()
     return digest[:16]
 
 
-async def get_session_user(request: Request, session: AsyncSession) -> User | None:
+async def get_session_user(request: Request, session: DbSession) -> User | None:
     """
     Return the authenticated user from session, or None if missing or expired.
 
@@ -190,7 +196,7 @@ async def get_session_user(request: Request, session: AsyncSession) -> User | No
 
 async def require_api_user(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> User:
     """Resolve the session user for JSON API routes, raising 401 when anonymous.
 
@@ -205,7 +211,7 @@ async def require_api_user(
 
 async def require_admin_api_user(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> User:
     """Resolve the session user for admin-only JSON API routes.
 
@@ -310,6 +316,74 @@ def initialize_pending_otp_session(request: Request, user: User, *, next_path: s
         "otp_pending_next": next_path,
         "otp_pending_fingerprint": user_session_fingerprint(user),
     })
+
+
+@dataclass(frozen=True, slots=True)
+class PendingPinChallenge:
+    kind: str
+    next_path: str
+    user_id: int | None = None
+    fingerprint: str | None = None
+    identifier: str | None = None
+
+
+def initialize_pending_pin_session(
+    request: Request,
+    *,
+    kind: str,
+    next_path: str,
+    user: User | None = None,
+    identifier: str | None = None,
+) -> None:
+    """Replace the session with a pending mail PIN challenge.
+    The cookie is readable by the client. The passwordless kind therefore stores
+    only the typed identifier, never an account id, so it looks the same for
+    existing and unknown accounts. Callers must pass a validated ``next_path``.
+    """
+    request.session.clear()
+    state: dict[str, object] = {
+        "pin_pending_kind": kind,
+        "pin_pending_created_at": time.time(),
+        "pin_pending_next": next_path,
+    }
+    if user is not None:
+        state["pin_pending_user_id"] = user.id
+        state["pin_pending_fingerprint"] = user_session_fingerprint(user)
+    if identifier is not None:
+        state["pin_pending_identifier"] = identifier
+    request.session.update(state)
+
+
+def pending_pin_challenge(request: Request) -> PendingPinChallenge | None:
+    """Return the current mail PIN challenge from the session, clearing invalid state."""
+    kind = request.session.get("pin_pending_kind")
+    if kind is None:
+        return None
+    now = time.time()
+    created_at = _session_timestamp(request.session.get("pin_pending_created_at"))
+    user_id: int | None = None
+    fingerprint: str | None = None
+    identifier: str | None = None
+    valid = created_at is not None and created_at <= now and now - created_at <= PIN_CHALLENGE_TTL_SECONDS
+    if valid and kind == "second_factor":
+        user_id = request.session.get("pin_pending_user_id")
+        fingerprint = request.session.get("pin_pending_fingerprint")
+        valid = isinstance(user_id, int) and user_id > 0 and isinstance(fingerprint, str) and bool(fingerprint)
+    elif valid and kind == "login":
+        identifier = request.session.get("pin_pending_identifier")
+        valid = isinstance(identifier, str)
+    else:
+        valid = False
+    if not valid:
+        request.session.clear()
+        return None
+    return PendingPinChallenge(
+        kind=kind,
+        next_path=safe_redirect_path(str(request.session.get("pin_pending_next", "/"))),
+        user_id=user_id,
+        fingerprint=fingerprint,
+        identifier=identifier,
+    )
 
 
 def initialize_user_session(request: Request, user: User) -> None:

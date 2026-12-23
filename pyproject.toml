@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caddybuddy"
-version = "1.6.2"
+version = "1.6.3"
 description = "A lightweight GUI for Caddy Web Server with Certificate Management"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
@@ -16,11 +16,17 @@ authors = [{ name = "Gill-Bates", email = "tn.steiner@gmail.com" }]
 
 # Runtime dependencies are pinned here for the application and image build.
 dependencies = [
-    "aiosqlite==0.22.1",
+    "gillbates-caddy2-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy2-client-v0.2.2#subdirectory=packages/caddy2-client",
+    "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.4#subdirectory=packages/github-release-checker",
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.4#subdirectory=packages/logging",
+    "gillbates-auth-toolkit @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-auth-toolkit-v0.3.1#subdirectory=packages/auth-toolkit",
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.3#subdirectory=packages/shutdown-handler",
+    "gillbates-smtp-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-smtp-client-v0.14.1#subdirectory=packages/smtp-client",
+    "gillbates-sqlite-toolkit @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-sqlite-toolkit-v0.6.1#subdirectory=packages/sqlite-toolkit",
+    "gillbates-watchdog @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-watchdog-v0.2.1#subdirectory=packages/watchdog",
     "bcrypt==5.1.0",
     "cryptography==51.0.1",
-    "fastapi==0.168.3",
-    "gillbates-caddy-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy-client-v0.1.0#subdirectory=packages/caddy-client",
+    "fastapi==0.168.4",
     "httpx2==2.18.1",
     "itsdangerous==2.2.0",
     "jinja2==3.1.6",
@@ -30,7 +36,6 @@ dependencies = [
     "pydantic-settings==2.16.4",
     "python-multipart==0.0.37",
     "qrcode[pil]==8.3.1",
-    "sqlalchemy[asyncio]==2.1.10",
     "uvicorn[standard]==0.58.0",
     "webauthn==3.1.0",
 ]

@@ -1,6 +1,7 @@
 //
 // app/static/js/settings-retention.js
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+// SPDX-License-Identifier: MPL-2.0
 //
 
 // SSL Labs rank-history retention slider. Maps a discrete slider index to an allowed

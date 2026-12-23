@@ -2,6 +2,7 @@
 #
 # app/routers/passkeys.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WebAuthn (passkey) ceremony endpoints.
@@ -23,12 +24,12 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import (
     initialize_pending_otp_session,
+    initialize_pending_pin_session,
     initialize_user_session,
     require_api_user,
     safe_redirect_path,
@@ -43,7 +44,8 @@ from app.schemas.passkeys import (
     PasskeyRegistrationFinishResponse,
     PasskeyRegistrationStartRequest,
 )
-from app.services.auth import auth_service
+from app.services.auth import SecondFactor, auth_service
+from app.services.mail_pin import StartResult, start_second_factor
 from app.services.passkeys import (
     PasskeyChallengeError,
     PasskeyConfigurationError,
@@ -78,7 +80,7 @@ async def start_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationStartRequest,
     current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyOptionsResponse:
     if not await auth_service.verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
@@ -96,7 +98,7 @@ async def finish_passkey_registration(
     request: Request,
     payload: PasskeyRegistrationFinishRequest,
     current_user: User = Depends(require_api_user),
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyRegistrationFinishResponse:
     try:
         passkey = await passkey_service.finish_registration(
@@ -119,7 +121,7 @@ async def finish_passkey_registration(
 @router.post("/login/start", response_model=PasskeyOptionsResponse, dependencies=[Depends(rate_limit('10/minute')), Depends(rate_limit('60/hour'))])
 async def start_passkey_login(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyOptionsResponse:
     """Issue assertion options for a discoverable-credential sign-in.
 
@@ -139,7 +141,7 @@ async def start_passkey_login(
 async def finish_passkey_login(
     request: Request,
     payload: PasskeyAuthenticationFinishRequest,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ) -> PasskeyLoginFinishResponse:
     """Verify an assertion and establish the session.
 
@@ -166,13 +168,25 @@ async def finish_passkey_login(
             )
         raise error from exc
 
-    if user.otp_enabled:
+    second_factor = await auth_service.required_second_factor(session, user)
+    if second_factor is SecondFactor.TOTP:
         await session.commit()
         initialize_pending_otp_session(request, user, next_path=next_path)
         return PasskeyLoginFinishResponse(
             success=True,
             message="Passkey verified. Enter your authentication code to continue.",
             redirect_url="/login/otp",
+        )
+    if second_factor is SecondFactor.MAIL_PIN:
+        await session.commit()
+        start = await start_second_factor(session, user)
+        if start is not StartResult.SENT:
+            raise HTTPException(status_code=503, detail="We could not send the sign-in code. Try again later.")
+        initialize_pending_pin_session(request, kind="second_factor", next_path=next_path, user=user)
+        return PasskeyLoginFinishResponse(
+            success=True,
+            message="Passkey verified. Enter the code we sent to your email to continue.",
+            redirect_url="/login/pin",
         )
 
     await user_repository.update_last_login(session, user, datetime.now(UTC))

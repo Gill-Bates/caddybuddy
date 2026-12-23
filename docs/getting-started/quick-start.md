@@ -21,7 +21,7 @@ The repository includes a Compose example for the published multi-architecture i
 2. Generate a strong session secret:
 
     ```bash
-    export CB_SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
+    export SECRET_KEY="$(head -c 32 /dev/urandom | base64)"
     ```
 
 3. Ensure the paths used by the Compose example exist, because Compose refuses to start when a mounted host path is missing:
@@ -32,7 +32,13 @@ The repository includes a Compose example for the published multi-architecture i
     sudo test -d /var/lib/caddy/.local/share/caddy
     ```
 
-    If Caddy is not installed on this host yet, create an empty Caddyfile with `sudo install -D -m 0644 /dev/null /etc/caddy/Caddyfile`; the onboarding wizard can start from the baseline. If the certificate storage is elsewhere, for example in a Caddy container, change the source of its mount in `docker/docker-compose.yaml`, or remove that mount; certificate inspection and force renewal are then unavailable.
+    If Caddy is not installed on this host yet, create the file only when it is absent:
+
+    ```bash
+    sudo test -e /etc/caddy/Caddyfile || sudo install -D -m 0644 /dev/null /etc/caddy/Caddyfile
+    ```
+
+    The onboarding wizard can start from the baseline. If certificate storage is elsewhere, change the source of its mount in `docker/docker-compose.yaml`. Without the storage mount, filesystem certificate inspection and artifact-based force renewal are unavailable.
 
 4. Start the application:
 
@@ -40,9 +46,7 @@ The repository includes a Compose example for the published multi-architecture i
     docker compose -f docker/docker-compose.yaml up -d
     ```
 
-    To pin a release, set `CADDYBUDDY_VERSION` (for example `CADDYBUDDY_VERSION=1.6.1`); it defaults to `latest`.
-
-    Generate `CB_SECRET_KEY` once and save it securely for future starts. Reuse it with the existing `docker/data` directory: by default it also protects password hashes and TOTP secrets, so changing it can prevent existing users from signing in.
+    Generate `SECRET_KEY` once and save it securely for future starts. Reuse it with the existing `docker/data` directory: by default it also protects passwords, second-factor material and stored SMTP credentials. See [Security](../operations/security.md#two-factor-authentication) before changing it.
 
 5. Open `http://127.0.0.1:8000`.
 

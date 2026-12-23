@@ -2,6 +2,7 @@
 #
 # app/routers/ui/sites.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Site management router for domain + per-site Caddy directives."""
@@ -12,16 +13,15 @@ import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
+from sqlite3 import IntegrityError
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config.limiter import rate_limit
 from app.config.settings import get_settings
-from app.database.session import get_db_session
+from app.database.session import DbSession, get_db_session
 from app.dependencies.web import push_flash, redirect_to, render_template
 from app.repositories.sites import DuplicateSiteError, site_repository
 from app.schemas.caddy import SiteCreateRequest
@@ -136,7 +136,7 @@ async def _has_local_certificate(domain: str, certificates_path: Path | None) ->
 
 
 async def _auto_request_certificate_if_missing(
-    session: AsyncSession,
+    session: DbSession,
     domain: str,
 ) -> tuple[bool, str | None]:
     settings = get_settings()
@@ -146,8 +146,13 @@ async def _auto_request_certificate_if_missing(
     if has_certificate:
         return False, None
 
-    await invalidate_certificate_cache(domain)
-    sync_result = await sync_caddy_configuration(session, force=True)
+    # The config is already deployed; raising here would discard the matching database change.
+    try:
+        await invalidate_certificate_cache(domain)
+        sync_result = await sync_caddy_configuration(session, force=True)
+    except Exception:
+        logger.exception("Automatic certificate request raised for domain=%s", domain)
+        return False, "Unexpected error while requesting the certificate."
     if sync_succeeded(sync_result.status):
         return True, None
     return False, sync_result.error or "Configuration sync failed while requesting certificate."
@@ -156,7 +161,7 @@ async def _auto_request_certificate_if_missing(
 @router.get("/sites/certificates", response_class=JSONResponse, dependencies=[Depends(rate_limit('10/minute'))])
 async def sites_certificates(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Return certificate information for Sites page rows without blocking initial HTML render."""
     current_user = await require_user(request, session)
@@ -210,9 +215,10 @@ async def sites_certificates(
 async def sites_page(
     request: Request,
     site_id: int | None = None,
-    session: AsyncSession = Depends(get_db_session),
+    copy_from: int | None = None,
+    session: DbSession = Depends(get_db_session),
 ):
-    """Render sites management page."""
+    """Render sites management page; ``copy_from`` prefills the create form from an existing site."""
     current_user = await require_user(request, session)
     if current_user is None:
         return redirect_to("/login")
@@ -230,6 +236,13 @@ async def sites_page(
     if site_id and selected_site is None:
         push_flash(request, "danger", "Site not found.")
         return redirect_to("/sites")
+
+    template_site = None
+    if copy_from is not None and selected_site is None:
+        template_site = await site_repository.get_by_id(session, copy_from)
+        if template_site is None:
+            push_flash(request, "danger", "Source site not found.")
+            return redirect_to("/sites")
 
     site_domains_by_site_id = {
         site.id: split_domain_names(site.domain)
@@ -273,6 +286,7 @@ async def sites_page(
         "page_title": "Sites",
         "sites": sites,
         "selected_site": selected_site,
+        "template_site": template_site,
         "domain_catalog": domain_catalog,
         "cert_info": cert_info,
         "site_domains_by_site_id": site_domains_by_site_id,
@@ -287,7 +301,7 @@ async def sites_page(
 @router.post("/sites", dependencies=[Depends(rate_limit('10/minute'))])
 async def save_site(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Create or update a site with validation and deployment."""
     current_user = await require_admin(request, session)
@@ -445,7 +459,7 @@ async def save_site(
 async def delete_site(
     request: Request,
     site_id: int,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Delete a site and redeploy configuration."""
     current_user = await require_admin(request, session)
@@ -499,7 +513,7 @@ async def delete_site(
 async def set_site_maintenance(
     request: Request,
     site_id: int,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Start (serve normally) or stop (serve the maintenance page) a site and redeploy."""
     current_user = await require_admin(request, session)
@@ -554,7 +568,7 @@ async def set_site_maintenance(
 async def renew_certificate(
     request: Request,
     site_id: int,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Force certificate renewal for a site by redeploying configuration."""
     current_user = await require_admin(request, session)
@@ -677,7 +691,7 @@ async def renew_certificate(
 @router.post("/sites/validate", dependencies=[Depends(rate_limit('20/minute'))])
 async def validate_site(
     request: Request,
-    session: AsyncSession = Depends(get_db_session),
+    session: DbSession = Depends(get_db_session),
 ):
     """Validate a site definition without deploying."""
     current_user = await require_user(request, session)

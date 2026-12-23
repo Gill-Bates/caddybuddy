@@ -4,6 +4,8 @@ The Sites page manages Caddy site blocks and their deployment state.
 
 ## Create a site
 
+Select **Show form** in the **Create site** panel. An empty new-site form starts collapsed when JavaScript is available; edit and copied-template forms stay open. **Hide form** keeps the entered values, and **Show unsaved draft** reopens them.
+
 Provide:
 
 - a descriptive site name;
@@ -11,15 +13,23 @@ Provide:
 - the Caddy directives that belong inside the site block;
 - whether the site is enabled.
 
-Use **Validate** before saving to check the generated configuration. **Create & Deploy** stores the site and loads the updated Caddy configuration.
+Add each domain by pressing Enter, comma, or space. In the directives editor, press Escape, then Tab to leave it.
+
+For a new site, **Reverse proxy**, **Static files**, and **Redirect** fill the Config field with a starting example. Replace the example upstream, path or destination with your own values. Presets do not overwrite custom text: clear the Config field first if you want to replace it. They still require validation and deployment.
+
+Use **Validate** before saving to check the generated configuration. Validation updates the editor with the formatted directives. **Save & Deploy** stores that text and loads the updated Caddy configuration; editing it again requires another validation.
+
+## Find and copy sites
+
+The **All Sites** list can be searched by site name or domain and filtered by state (running, stopped, disabled). **Copy as template** fills the form with an existing site; enter a new name and domain to create a new one.
 
 ## Multiple domains
 
-A site can contain multiple normalized domains. Certificate state is displayed for the configured names when Caddy's certificate storage is mounted.
+A site can contain multiple domains. When Caddy's certificate storage is mounted, the list shows the certificate state, the days remaining, and the issue date.
 
 ## Edit or disable a site
 
-Editing and deploying replaces the generated site block. Disabling a site keeps its definition in CaddyBuddy but omits it from the active configuration.
+Editing and deploying replaces the generated site block. A site-name-only change uses **Save** without redeploying Caddy. Disabling a site keeps its definition in CaddyBuddy but omits it from the active configuration.
 
 ## Stop a site for maintenance
 
@@ -35,4 +45,6 @@ Deletion removes the stored site and deploys the resulting configuration. Review
 
 ## Certificate renewal
 
-Certificate-renewal actions depend on the detected certificate state. A force renewal that purges local certificate artifacts requires certificate-storage access and a working runtime control mode; CaddyBuddy then reloads Caddy and restarts it if needed. Without a control mode, artifact-purge cases fall back to a best-effort Admin API reload, while repairs that require a restart are unavailable. The reload prompts Caddy to renew only certificates that are missing or within their renewal window; a still-valid certificate is left untouched. CaddyBuddy monitors the resulting certificate state instead of assuming the action completed the renewal.
+The renew button in the list requests or renews the certificate. What it does depends on the detected certificate state. If the button is unavailable, it explains why. A force renewal that purges local certificate artifacts requires certificate-storage access and a working runtime control mode; CaddyBuddy then reloads Caddy and restarts it if needed. Without a control mode, artifact-purge cases fall back to a best-effort Admin API reload, while repairs that require a restart are unavailable. The reload prompts Caddy to renew only certificates that are missing or within their renewal window; a still-valid certificate is left untouched. CaddyBuddy monitors the resulting certificate state instead of assuming the action completed the renewal.
+
+A certificate covered by a wildcard cannot be renewed for a single domain; renewal then has to be done for the wildcard scope.
