@@ -17,8 +17,8 @@ authors = [{ name = "Gill-Bates", email = "tn.steiner@gmail.com" }]
 # Runtime dependencies are pinned here for the application and image build.
 dependencies = [
     "gillbates-caddy2-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-caddy2-client-v0.2.2#subdirectory=packages/caddy2-client",
-    "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.4#subdirectory=packages/github-release-checker",
-    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.4#subdirectory=packages/logging",
+    "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.5#subdirectory=packages/github-release-checker",
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.5#subdirectory=packages/logging",
     "gillbates-auth-toolkit @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-auth-toolkit-v0.3.1#subdirectory=packages/auth-toolkit",
     "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.3#subdirectory=packages/shutdown-handler",
     "gillbates-smtp-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-smtp-client-v0.14.1#subdirectory=packages/smtp-client",

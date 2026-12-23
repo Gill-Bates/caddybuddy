@@ -91,10 +91,11 @@ class UpdateCheckCacheTests(unittest.TestCase):
                 about_module._check_for_updates_blocking(force=True)
                 self.assertEqual(fetch.call_count, expected_requests, now)
 
-    def test_rate_limit_response_blocks_all_requests_for_15_minutes(self) -> None:
+    def test_rate_limit_response_blocks_all_requests_until_it_ends(self) -> None:
         import app.services.about as about_module
 
-        for status in (403, 429):
+        # Without retry_after the fallback is 15 minutes; a longer wait outlasts the result cache.
+        for status, retry_after, seconds in ((403, None, 900), (429, None, 900), (403, 120.0, 120), (429, 3600.0, 3600)):
             good = {
                 "update_available": False,
                 "current_version": "1.0.0",
@@ -103,9 +104,9 @@ class UpdateCheckCacheTests(unittest.TestCase):
                 "published_at": None,
                 "error": None,
             }
-            error = ReleaseHttpStatusError(status)
+            error = ReleaseHttpStatusError(status, retry_after=retry_after)
             with (
-                self.subTest(status=status),
+                self.subTest(status=status, retry_after=retry_after),
                 patch.object(about_module, "_update_check_cache", good),
                 patch.object(about_module, "_update_check_time", 0.0),
                 patch.object(about_module, "_update_check_force_after", 0.0),
@@ -116,11 +117,11 @@ class UpdateCheckCacheTests(unittest.TestCase):
             ):
                 clock.monotonic.return_value = 5000.0
                 self.assertIs(about_module._check_for_updates_blocking(force=True), good)
-                clock.monotonic.return_value = 5899.0
+                clock.monotonic.return_value = 4999.0 + seconds
                 self.assertIs(about_module._check_for_updates_blocking(force=True), good)
                 self.assertIs(about_module._check_for_updates_blocking(force=False), good)
                 self.assertEqual(fetch.call_count, 1)
-                clock.monotonic.return_value = 5900.0
+                clock.monotonic.return_value = 5000.0 + seconds
                 about_module._check_for_updates_blocking(force=True)
                 self.assertEqual(fetch.call_count, 2)
 

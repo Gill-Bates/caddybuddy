@@ -223,7 +223,10 @@ def _check_for_updates_blocking(force: bool) -> UpdateInfo:
                 result["error"] = f"GitHub API error: {exc.status}"
                 logger.warning("Update check failed: %s", exc)
                 if exc.status in (403, 429):
-                    _update_check_blocked_until = time.monotonic() + _UPDATE_CHECK_RATE_LIMIT_BACKOFF_SECONDS
+                    backoff = exc.retry_after
+                    if backoff is None:
+                        backoff = _UPDATE_CHECK_RATE_LIMIT_BACKOFF_SECONDS
+                    _update_check_blocked_until = time.monotonic() + backoff
             except ReleaseNetworkError as exc:
                 if isinstance(exc.__cause__, TimeoutError):
                     result["error"] = "Connection timeout"
