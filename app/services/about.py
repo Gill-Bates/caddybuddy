@@ -60,8 +60,13 @@ _CHANGELOG_ALLOWED_ATTRS = {
 # Update-check result is cached for one hour to avoid hammering the GitHub API.
 _UPDATE_CHECK_TTL_SECONDS = 3600
 _UPDATE_CHECK_TIMEOUT_SECONDS = 10.0
+# GitHub allows 60 unauthenticated requests per hour and IP.
+_UPDATE_CHECK_FORCE_INTERVAL_SECONDS = 60
+_UPDATE_CHECK_RATE_LIMIT_BACKOFF_SECONDS = 900
 _update_check_cache: UpdateInfo | None = None
 _update_check_time: float = 0.0
+_update_check_force_after: float = 0.0
+_update_check_blocked_until: float = 0.0
 _update_check_lock = threading.Lock()
 
 
@@ -176,51 +181,57 @@ async def get_about_data() -> dict[str, object]:
 
 
 def _check_for_updates_blocking(force: bool) -> UpdateInfo:
-    """Query GitHub for the latest release (blocking; cached for one hour)."""
-    global _update_check_cache, _update_check_time
+    """Query GitHub for the latest release (blocking; cached and throttled)."""
+    global _update_check_cache, _update_check_time, _update_check_force_after, _update_check_blocked_until
 
     current_version = get_build_info()["version"]
-    now = time.monotonic()
+    # Held across the request so that concurrent clicks cannot each reach GitHub.
     with _update_check_lock:
-        if not force and _update_check_cache is not None and now - _update_check_time < _UPDATE_CHECK_TTL_SECONDS:
-            return _update_check_cache
+        now = time.monotonic()
+        if _update_check_cache is not None:
+            fresh = now - _update_check_time < _UPDATE_CHECK_TTL_SECONDS
+            throttled = now < _update_check_force_after if force else fresh
+            if throttled or now < _update_check_blocked_until:
+                return _update_check_cache
 
-    result: UpdateInfo = {
-        "update_available": False,
-        "current_version": current_version,
-        "latest_version": None,
-        "release_url": None,
-        "published_at": None,
-        "error": None,
-    }
+        result: UpdateInfo = {
+            "update_available": False,
+            "current_version": current_version,
+            "latest_version": None,
+            "release_url": None,
+            "published_at": None,
+            "error": None,
+        }
 
-    if current_version == "dev":
-        result["error"] = "Development version - update check disabled"
-    else:
-        try:
-            release = fetch_latest_release(
-                GITHUB_REPO,
-                user_agent=f"CaddyBuddy/{current_version}",
-                timeout=_UPDATE_CHECK_TIMEOUT_SECONDS,
-            )
-            result["latest_version"] = release.version
-            result["release_url"] = release.html_url
-            result["published_at"] = release.published_at
-            if is_newer(current_version, release.version):
-                result["update_available"] = True
-                logger.info("Update available: %s -> %s", current_version, release.version)
-        except ReleaseHttpStatusError as exc:
-            result["error"] = f"GitHub API error: {exc.status}"
-            logger.warning("Update check failed: %s", exc)
-        except ReleaseNetworkError as exc:
-            if isinstance(exc.__cause__, TimeoutError):
-                result["error"] = "Connection timeout"
-            else:
-                result["error"] = f"Network error: {exc}"
-        except ReleaseCheckError as exc:
-            result["error"] = f"Invalid response: {exc}"
-            logger.warning("Update check failed: %s", exc)
-    with _update_check_lock:
+        if current_version == "dev":
+            result["error"] = "Development version - update check disabled"
+        else:
+            _update_check_force_after = now + _UPDATE_CHECK_FORCE_INTERVAL_SECONDS
+            try:
+                release = fetch_latest_release(
+                    GITHUB_REPO,
+                    user_agent=f"CaddyBuddy/{current_version}",
+                    timeout=_UPDATE_CHECK_TIMEOUT_SECONDS,
+                )
+                result["latest_version"] = release.version
+                result["release_url"] = release.html_url
+                result["published_at"] = release.published_at
+                if is_newer(current_version, release.version):
+                    result["update_available"] = True
+                    logger.info("Update available: %s -> %s", current_version, release.version)
+            except ReleaseHttpStatusError as exc:
+                result["error"] = f"GitHub API error: {exc.status}"
+                logger.warning("Update check failed: %s", exc)
+                if exc.status in (403, 429):
+                    _update_check_blocked_until = time.monotonic() + _UPDATE_CHECK_RATE_LIMIT_BACKOFF_SECONDS
+            except ReleaseNetworkError as exc:
+                if isinstance(exc.__cause__, TimeoutError):
+                    result["error"] = "Connection timeout"
+                else:
+                    result["error"] = f"Network error: {exc}"
+            except ReleaseCheckError as exc:
+                result["error"] = f"Invalid response: {exc}"
+                logger.warning("Update check failed: %s", exc)
         # A transient failure must not replace a known good result.
         if result["error"] is not None and _update_check_cache is not None and _update_check_cache["error"] is None:
             return _update_check_cache

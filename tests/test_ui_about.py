@@ -17,7 +17,7 @@ from tests.env_overrides import ModuleEnv
 _ENV = ModuleEnv()
 
 from fastapi.testclient import TestClient
-from gillbates_github_release_checker import ReleaseNetworkError
+from gillbates_github_release_checker import ReleaseHttpStatusError, ReleaseNetworkError
 
 from app.routers.ui.about import router as about_router
 from tests.ui_test_app import build_ui_test_app
@@ -34,6 +34,14 @@ def _timeout_error() -> ReleaseNetworkError:
 
 
 class UpdateCheckCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        import app.services.about as about_module
+
+        for name in ("_update_check_force_after", "_update_check_blocked_until"):
+            patcher = patch.object(about_module, name, 0.0)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_transient_failure_keeps_known_update_result(self) -> None:
         import app.services.about as about_module
 
@@ -67,6 +75,54 @@ class UpdateCheckCacheTests(unittest.TestCase):
             result = about_module._check_for_updates_blocking(force=True)
             self.assertEqual(result["error"], "Connection timeout")
             self.assertIs(about_module._update_check_cache, result)
+
+    def test_forced_checks_are_limited_to_one_request_per_minute(self) -> None:
+        import app.services.about as about_module
+
+        with (
+            patch.object(about_module, "_update_check_cache", None),
+            patch.object(about_module, "_update_check_time", 0.0),
+            patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
+            patch.object(about_module, "time") as clock,
+            patch.object(about_module, "fetch_latest_release", side_effect=_timeout_error()) as fetch,
+        ):
+            for now, expected_requests in ((1000.0, 1), (1059.0, 1), (1060.0, 2)):
+                clock.monotonic.return_value = now
+                about_module._check_for_updates_blocking(force=True)
+                self.assertEqual(fetch.call_count, expected_requests, now)
+
+    def test_rate_limit_response_blocks_all_requests_for_15_minutes(self) -> None:
+        import app.services.about as about_module
+
+        for status in (403, 429):
+            good = {
+                "update_available": False,
+                "current_version": "1.0.0",
+                "latest_version": "1.0.0",
+                "release_url": None,
+                "published_at": None,
+                "error": None,
+            }
+            error = ReleaseHttpStatusError(status)
+            with (
+                self.subTest(status=status),
+                patch.object(about_module, "_update_check_cache", good),
+                patch.object(about_module, "_update_check_time", 0.0),
+                patch.object(about_module, "_update_check_force_after", 0.0),
+                patch.object(about_module, "_update_check_blocked_until", 0.0),
+                patch.object(about_module, "get_build_info", return_value={"version": "1.0.0"}),
+                patch.object(about_module, "time") as clock,
+                patch.object(about_module, "fetch_latest_release", side_effect=error) as fetch,
+            ):
+                clock.monotonic.return_value = 5000.0
+                self.assertIs(about_module._check_for_updates_blocking(force=True), good)
+                clock.monotonic.return_value = 5899.0
+                self.assertIs(about_module._check_for_updates_blocking(force=True), good)
+                self.assertIs(about_module._check_for_updates_blocking(force=False), good)
+                self.assertEqual(fetch.call_count, 1)
+                clock.monotonic.return_value = 5900.0
+                about_module._check_for_updates_blocking(force=True)
+                self.assertEqual(fetch.call_count, 2)
 
 
 class UIAboutTests(unittest.TestCase):
